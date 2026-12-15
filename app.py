@@ -95,29 +95,6 @@ html, body, [class*="css"] {
     pointer-events: none;
 }
 
-/* 側邊欄醫療標題卡 */
-.sidebar-brand {
-    background: #FFFFFF;
-    border: 1px solid #D1E3E5;
-    border-left: 4px solid #0F766E;
-    border-radius: 10px;
-    padding: 0.85rem 1rem;
-    margin-bottom: 1rem;
-}
-
-.sidebar-brand-title {
-    font-size: 0.95rem;
-    font-weight: 700;
-    color: #0F766E;
-    margin: 0;
-}
-
-.sidebar-brand-sub {
-    font-size: 0.78rem;
-    color: #527277;
-    margin: 0.2rem 0 0 0;
-}
-
 /* 上傳區塊美化 */
 [data-testid="stFileUploader"] {
     background: #FFFFFF;
@@ -292,16 +269,6 @@ st.markdown(HERO_HTML, unsafe_allow_html=True)
 
 # 側邊欄：醫師分配表與選項
 with st.sidebar:
-    st.markdown(
-        """
-        <div class="sidebar-brand">
-            <p class="sidebar-brand-title">🏥 報表參數與醫師對照表</p>
-            <p class="sidebar-brand-sub">依 12 導程心電圖醫師分配表設定</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
     sort_option = st.selectbox(
         "輸出排序方式",
         options=[
