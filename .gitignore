@@ -7,3 +7,9 @@ venv/
 *.xlsx
 .DS_Store
 Thumbs.db
+.env
+.env.*
+.streamlit/secrets.toml
+*.pem
+*.key
+data/substitute_schedule.json
