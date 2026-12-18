@@ -27,11 +27,30 @@
 
 ## 代班醫師年曆・永久保存設定（Streamlit Community Cloud）
 
-Streamlit Community Cloud 休眠或重啟時會清除本機暫存檔。為確保「代班醫師年曆」永久保存，請在 Streamlit Cloud 後台的 **Settings → Secrets** 加入以下設定（建議指向一個**私人 Repo**，避免排班資訊公開）：
+Streamlit Community Cloud 休眠或重啟時會清除本機暫存檔。為確保「代班醫師年曆」永久保存，且不影響您 GitHub 帳號的其他專案，請依照以下 3 步驟完成設定（**全程免費、不消耗 AI Token**）：
+
+### 步驟一：建立專屬私人資料 Repo（隔離權限用）
+1. 前往 [GitHub 新增 Repo 頁面](https://github.com/new)。
+2. **Repository name** 填入例如 `ekg-schedule-data`。
+3. 權限務必選擇 **Private（私人）**（避免排班資料公開）。
+4. 勾選 **Add a README file**（確保 `main` 分支自動建立）。
+5. 點選 **Create repository** 完成建立。
+
+### 步驟二：建立最小權限 GitHub Token
+1. 直接開啟 [建立 Fine-grained Token 頁面](https://github.com/settings/personal-access-tokens/new)（或點右上角頭像 → **Settings** → 左側最底部 **`<> Developer settings`** → **Personal access tokens** → **Fine-grained tokens** → **Generate new token**）。
+2. **Token name** 填入例如 `ekg-schedule-sync`。
+3. **Expiration（有效期限）**：若幫外單位建置且不想定期換發，可選 **No expiration**（因僅限單一私人資料 Repo，風險已隔離）；若偏好定期輪換，可選 90 天或 1 年。
+4. **Repository access** 選擇 **Only select repositories** → 僅勾選步驟一建立的 **`ekg-schedule-data`**。
+5. **Permissions → Repository permissions**：找到 **Contents**，改為 **Read and write**（其餘全部保持 `No access`）。
+6. 拉到最下方點選 **Generate token**，並**立即複製**產生的 `github_pat_...` 字串（離開頁面後無法再次查看）。
+
+### 步驟三：貼入 Streamlit Cloud Secrets
+1. 前往 [Streamlit Community Cloud](https://share.streamlit.io/) → 找到本應用程式 → 點選右下角或右上角 **Settings → Secrets**。
+2. 貼上以下內容（將 Token 與 Repo 改為您的實際值）並按 **Save**：
 
 ```toml
-GITHUB_TOKEN = "github_pat_請填入你的FineGrainedToken"
-GITHUB_REPO = "ax02tom2/ekg-schedule-data"   # 可改為私人 Repo 或本 Repo
+GITHUB_TOKEN = "github_pat_請貼上步驟二複製的字串"
+GITHUB_REPO = "ax02tom2/ekg-schedule-data"
 GITHUB_BRANCH = "main"
 GITHUB_SCHEDULE_PATH = "data/substitute_schedule.json"
 
@@ -39,12 +58,9 @@ GITHUB_SCHEDULE_PATH = "data/substitute_schedule.json"
 # SCHEDULE_ADMIN_PASSWORD = "請設定強密碼"
 ```
 
-### 建立最小權限 GitHub Token（資安建議）
-1. 前往 GitHub → **Settings → Developer settings → Personal access tokens → Fine-grained tokens**。
-2. 點選 **Generate new token**。
-3. **Repository access** 選擇 **Only select repositories**，僅勾選用來存放年曆 JSON 的單一 Repo（建議使用私人 Repo）。
-4. **Permissions → Repository permissions → Contents** 設為 **Read and write**，其餘權限全部維持 `No access`。
-5. 將產生的 Token 貼入 Streamlit Cloud 的 **Secrets**（切勿寫入程式碼或提交至 Git）。
+3. 儲存後回到網頁重新整理，側邊欄顯示 **「☁️ 雲端永久同步已啟用」** 即設定完成（之後休眠或重開網頁，年曆資料皆會永久保留）。
+
+> **安全提醒**：切勿將 `GITHUB_TOKEN` 寫入程式碼或提交至 Git；若未來不再使用或懷疑外洩，隨時至 [GitHub Token 清單頁](https://github.com/settings/personal-access-tokens) 點選 **Revoke** 即可立即撤銷。
 
 ## 資安與隱私防護
 
