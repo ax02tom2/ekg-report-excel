@@ -379,6 +379,14 @@ if "calendar_year" not in st.session_state:
     st.session_state["calendar_year"] = today_taipei.year
 if "calendar_month" not in st.session_state:
     st.session_state["calendar_month"] = today_taipei.month
+if "sub_start_date" not in st.session_state:
+    st.session_state["sub_start_date"] = today_taipei
+if "sub_end_date" not in st.session_state:
+    st.session_state["sub_end_date"] = today_taipei
+if "detail_year" not in st.session_state:
+    st.session_state["detail_year"] = today_taipei.year
+if "detail_month" not in st.session_state:
+    st.session_state["detail_month"] = today_taipei.month
 if "schedule_unlocked" not in st.session_state:
     st.session_state["schedule_unlocked"] = False
 if "schedule_load_error" not in st.session_state:
@@ -493,82 +501,100 @@ if selected_page is not None:
 active_page = st.session_state["active_page"]
 
 
-def _render_month_calendar_html(
-    year: int,
-    month: int,
-    doctor_map: dict[int, tuple[str, str, str]],
-    subs: dict[str, SubstituteDoctor],
-    today: date,
-) -> str:
-    """產生安全的月曆 HTML 表格（所有動態文字皆經 html.escape 跳脫防 XSS）。"""
-    cal = calendar.Calendar(firstweekday=0)  # 週一開始
-    weeks = cal.monthdatescalendar(year, month)
-
-    headers = ["週一", "週二", "週三", "週四", "週五", "週六", "週日"]
-    header_cells = []
-    for idx, h in enumerate(headers):
-        cls = "weekend" if idx >= 5 else ""
-        header_cells.append(f'<th class="{cls}">{html.escape(h)}</th>')
-
-    rows_html = []
-    for week in weeks:
-        cells_html = []
-        for day_dt in week:
-            if day_dt.month != month:
-                cells_html.append('<td class="cal-cell empty"></td>')
-                continue
-
-            iso_str = day_dt.isoformat()
-            roc_str = to_roc_date(day_dt)
-            roc_display = f"{roc_str[:-4]}/{roc_str[-4:-2]}/{roc_str[-2:]}"
-            _, default_name, default_id = doctor_map[day_dt.weekday()]
-            sub = subs.get(iso_str)
-
-            classes = ["cal-cell"]
-            if day_dt == today:
-                classes.append("today")
-            if sub is not None:
-                classes.append("sub")
-
-            day_header = (
-                f'<div class="cal-day-row">'
-                f'<span class="cal-day-num">{day_dt.day}</span>'
-                f'<span class="cal-roc">{html.escape(roc_display)}</span>'
-                f"</div>"
-            )
-
-            if sub is not None:
-                safe_sub_name = html.escape(sub.doctor_name, quote=True)
-                safe_sub_id = html.escape(sub.doctor_id, quote=True)
-                safe_orig = html.escape(f"原：{default_name}", quote=True)
-                note_html = (
-                    f'<div class="cal-sub-note">{html.escape(sub.note, quote=True)}</div>'
-                    if sub.note
-                    else ""
-                )
-                body_html = (
-                    f'<div class="cal-sub-badge">代班：{safe_sub_name}</div>'
-                    f'<div class="cal-doc-id">編號 {safe_sub_id}</div>'
-                    f'<div class="cal-orig-strike">{safe_orig}</div>'
-                    f"{note_html}"
-                )
-            else:
-                safe_def_name = html.escape(default_name, quote=True)
-                safe_def_id = html.escape(default_id, quote=True)
-                body_html = (
-                    f'<div class="cal-doc-default">{safe_def_name}</div>'
-                    f'<div class="cal-doc-id">{safe_def_id}</div>'
-                )
-
-            cells_html.append(f'<td class="{" ".join(classes)}">{day_header}{body_html}</td>')
-        rows_html.append("<tr>" + "".join(cells_html) + "</tr>")
-
-    return (
-        '<table class="cal-table">'
-        "<thead><tr>" + "".join(header_cells) + "</tr></thead>"
-        "<tbody>" + "".join(rows_html) + "</tbody>"
-        "</table>"
+def _sync_calendar_to_month(year: int, month: int) -> None:
+    """切換年／月時，同步日曆、下方設定起訖日與代班明細月份。"""
+    st.session_state["calendar_year"] = year
+    st.session_state["calendar_month"] = month
+    st.session_state["detail_year"] = year
+    st.session_state["detail_month"] = month
+    target_dt = (
+        today_taipei
+        if (year == today_taipei.year and month == today_taipei.month)
+        else date(year, month, 1)
     )
+    st.session_state["sub_start_date"] = target_dt
+    st.session_state["sub_end_date"] = target_dt
+
+
+def _on_prev_month() -> None:
+    y, m = st.session_state["calendar_year"], st.session_state["calendar_month"]
+    if m == 1:
+        _sync_calendar_to_month(y - 1, 12)
+    else:
+        _sync_calendar_to_month(y, m - 1)
+
+
+def _on_next_month() -> None:
+    y, m = st.session_state["calendar_year"], st.session_state["calendar_month"]
+    if m == 12:
+        _sync_calendar_to_month(y + 1, 1)
+    else:
+        _sync_calendar_to_month(y, m + 1)
+
+
+def _on_today_month() -> None:
+    _sync_calendar_to_month(today_taipei.year, today_taipei.month)
+
+
+def _on_cal_year_change() -> None:
+    _sync_calendar_to_month(
+        st.session_state["cal_year_select"],
+        st.session_state["calendar_month"],
+    )
+
+
+def _on_cal_month_change() -> None:
+    _sync_calendar_to_month(
+        st.session_state["calendar_year"],
+        st.session_state["cal_month_select"],
+    )
+
+
+def _on_day_click(clicked_dt: date, unique_docs: list[tuple[str, str]], subs: dict[str, SubstituteDoctor]) -> None:
+    """點擊日曆日期時，聯動更新下方起訖日期與既有的代班資料。"""
+    st.session_state["sub_start_date"] = clicked_dt
+    st.session_state["sub_end_date"] = clicked_dt
+    st.session_state["calendar_year"] = clicked_dt.year
+    st.session_state["calendar_month"] = clicked_dt.month
+    st.session_state["detail_year"] = clicked_dt.year
+    st.session_state["detail_month"] = clicked_dt.month
+
+    existing = subs.get(clicked_dt.isoformat())
+    if existing is not None:
+        st.session_state["sub_note_input"] = existing.note
+        matched_opt = None
+        for doc_name, doc_id in unique_docs:
+            if doc_id == existing.doctor_id and doc_name == existing.doctor_name:
+                matched_opt = f"{doc_name}（{doc_id}）"
+                break
+        if matched_opt:
+            st.session_state["sub_doctor_choice"] = matched_opt
+        else:
+            st.session_state["sub_doctor_choice"] = "✏️ 自訂其他醫師"
+            st.session_state["sub_custom_name"] = existing.doctor_name
+            st.session_state["sub_custom_id"] = existing.doctor_id
+    else:
+        st.session_state["sub_note_input"] = ""
+
+
+def _on_start_date_change() -> None:
+    s: date = st.session_state["sub_start_date"]
+    if st.session_state["sub_end_date"] < s:
+        st.session_state["sub_end_date"] = s
+    st.session_state["calendar_year"] = s.year
+    st.session_state["calendar_month"] = s.month
+    st.session_state["detail_year"] = s.year
+    st.session_state["detail_month"] = s.month
+
+
+def _on_end_date_change() -> None:
+    e: date = st.session_state["sub_end_date"]
+    if e < st.session_state["sub_start_date"]:
+        st.session_state["sub_start_date"] = e
+        st.session_state["calendar_year"] = e.year
+        st.session_state["calendar_month"] = e.month
+        st.session_state["detail_year"] = e.year
+        st.session_state["detail_month"] = e.month
 
 
 # ===========================================================================
@@ -890,29 +916,9 @@ if active_page == PAGE_REPORT:
 # 頁面二：代班醫師年曆（永久保存）
 # ===========================================================================
 else:
-    top_col1, top_col2, top_col3 = st.columns([2.6, 0.9, 1.0])
-    with top_col1:
-        if schedule_result.backend == "github":
-            updated_hint = f"｜最後更新：{schedule_result.updated_at}" if schedule_result.updated_at else ""
-            st.success(f"☁️ 雲端永久同步：`{schedule_result.target_label}`{updated_hint}")
-        else:
-            st.warning(
-                "💻 本機檔案模式（`data/substitute_schedule.json`）。"
-                "若部署於 Streamlit Cloud，請於 Secrets 設定 `GITHUB_TOKEN` 與 `GITHUB_REPO` 即可永久保存。"
-            )
-    with top_col2:
-        if st.button("🔄 重新同步", width="stretch"):
-            _reload_schedule()
-            st.toast("已完成年曆重新同步")
-            st.rerun()
-    with top_col3:
-        backup_json = serialize_schedule_json(substitutes_map, updated_at=schedule_result.updated_at or None)
-        st.download_button(
-            label="📥 備份年曆 JSON",
-            data=backup_json.encode("utf-8"),
-            file_name=f"substitute_schedule_{today_taipei.strftime('%Y%m%d')}.json",
-            mime="application/json",
-            width="stretch",
+    if schedule_result.backend != "github":
+        st.warning(
+            "💻 目前為本機檔案模式。若部署於 Streamlit Cloud，請於 Secrets 設定 GitHub 同步參數以永久保存。"
         )
 
     # 選配管理密碼（僅於 Secrets 設定 SCHEDULE_ADMIN_PASSWORD 時顯示）
@@ -938,85 +944,140 @@ else:
                     else:
                         st.error("密碼錯誤，無法解鎖編輯權限。")
 
-    # 年份與月份切換列
-    nav_c1, nav_c2, nav_c3, nav_c4, nav_c5 = st.columns([0.8, 1.2, 1.2, 0.8, 0.9])
+    # 年份與月份切換列 + 同步／備份按鈕
+    year_options = sorted(
+        {
+            *range(today_taipei.year - 2, today_taipei.year + 4),
+            st.session_state["calendar_year"],
+            st.session_state["detail_year"],
+            *(int(d[:4]) for d in substitutes_map.keys()),
+        }
+    )
+
+    nav_c1, nav_c2, nav_c3, nav_c4, nav_c5, nav_c6, nav_c7 = st.columns(
+        [0.75, 1.25, 0.85, 0.75, 0.75, 0.85, 0.95]
+    )
     with nav_c1:
-        if st.button("◀ 上個月", width="stretch"):
-            if st.session_state["calendar_month"] == 1:
-                st.session_state["calendar_month"] = 12
-                st.session_state["calendar_year"] -= 1
-            else:
-                st.session_state["calendar_month"] -= 1
-            st.rerun()
+        st.button("◀ 上月", width="stretch", on_click=_on_prev_month)
     with nav_c2:
-        year_options = list(range(today_taipei.year - 2, today_taipei.year + 4))
-        if st.session_state["calendar_year"] not in year_options:
-            year_options.append(st.session_state["calendar_year"])
-            year_options.sort()
-        chosen_year = st.selectbox(
+        st.session_state["cal_year_select"] = st.session_state["calendar_year"]
+        st.selectbox(
             "年份",
             options=year_options,
-            index=year_options.index(st.session_state["calendar_year"]),
-            format_func=lambda y: f"{y} 年（民國 {y - 1911} 年）",
+            key="cal_year_select",
+            format_func=lambda y: f"{y} 年（民國 {y - 1911}）",
             label_visibility="collapsed",
+            on_change=_on_cal_year_change,
         )
-        if chosen_year != st.session_state["calendar_year"]:
-            st.session_state["calendar_year"] = chosen_year
-            st.rerun()
     with nav_c3:
-        chosen_month = st.selectbox(
+        st.session_state["cal_month_select"] = st.session_state["calendar_month"]
+        st.selectbox(
             "月份",
             options=list(range(1, 13)),
-            index=st.session_state["calendar_month"] - 1,
+            key="cal_month_select",
             format_func=lambda m: f"{m} 月",
             label_visibility="collapsed",
+            on_change=_on_cal_month_change,
         )
-        if chosen_month != st.session_state["calendar_month"]:
-            st.session_state["calendar_month"] = chosen_month
-            st.rerun()
     with nav_c4:
-        if st.button("下個月 ▶", width="stretch"):
-            if st.session_state["calendar_month"] == 12:
-                st.session_state["calendar_month"] = 1
-                st.session_state["calendar_year"] += 1
-            else:
-                st.session_state["calendar_month"] += 1
-            st.rerun()
+        st.button("下月 ▶", width="stretch", on_click=_on_next_month)
     with nav_c5:
-        if st.button("回到本月", width="stretch"):
-            st.session_state["calendar_year"] = today_taipei.year
-            st.session_state["calendar_month"] = today_taipei.month
+        st.button("本月", width="stretch", on_click=_on_today_month)
+    with nav_c6:
+        if st.button("🔄 同步", width="stretch"):
+            _reload_schedule()
+            st.toast("已完成年曆重新同步")
             st.rerun()
+    with nav_c7:
+        backup_json = serialize_schedule_json(
+            substitutes_map, updated_at=schedule_result.updated_at or None
+        )
+        st.download_button(
+            label="📥 備份",
+            data=backup_json.encode("utf-8"),
+            file_name=f"substitute_schedule_{today_taipei.strftime('%Y%m%d')}.json",
+            mime="application/json",
+            width="stretch",
+        )
 
     cal_year = st.session_state["calendar_year"]
     cal_month = st.session_state["calendar_month"]
+    sel_start: date = st.session_state["sub_start_date"]
+    sel_end: date = st.session_state["sub_end_date"]
+    unique_docs = get_unique_default_doctors(custom_doctor_map)
 
-    # 月曆視覺呈現
-    st.markdown(
-        _render_month_calendar_html(
-            cal_year, cal_month, custom_doctor_map, substitutes_map, today_taipei
-        ),
-        unsafe_allow_html=True,
-    )
+    st.caption("點擊日曆上的日期即可自動帶入下方設定區間｜🟠 表示已設定代班醫師｜深綠底表示目前選取區間")
+
+    # 互動式原生月曆（點擊即聯動下方起訖時間，零 HTML 注入風險）
+    weekday_headers = ["週一", "週二", "週三", "週四", "週五", "週六", "週日"]
+    hdr_cols = st.columns(7, gap="small")
+    for idx, h_label in enumerate(weekday_headers):
+        bg = "#FCE7F3" if idx >= 5 else "#E6F4F3"
+        fg = "#9D174D" if idx >= 5 else "#0F524C"
+        hdr_cols[idx].markdown(
+            f'<div style="background:{bg};color:{fg};font-weight:700;font-size:0.85rem;'
+            f'text-align:center;padding:0.42rem;border-radius:8px;margin-bottom:4px;">'
+            f"{h_label}</div>",
+            unsafe_allow_html=True,
+        )
+
+    cal_weeks = calendar.Calendar(firstweekday=0).monthdatescalendar(cal_year, cal_month)
+    for week in cal_weeks:
+        day_cols = st.columns(7, gap="small")
+        for col_idx, day_dt in enumerate(week):
+            if day_dt.month != cal_month:
+                day_cols[col_idx].empty()
+                continue
+
+            iso_str = day_dt.isoformat()
+            roc_str = to_roc_date(day_dt)
+            _, default_name, default_id = custom_doctor_map[day_dt.weekday()]
+            sub = substitutes_map.get(iso_str)
+            is_selected = sel_start <= day_dt <= sel_end
+
+            if sub is not None:
+                btn_label = f"**{day_dt.day}** 🟠\n代：{sub.doctor_name}"
+                note_part = f"｜備註：{sub.note}" if sub.note else ""
+                tooltip = (
+                    f"民國 {roc_str}（{iso_str}）\n"
+                    f"代班：{sub.doctor_name}（{sub.doctor_id}）\n"
+                    f"原班：{default_name}（{default_id}）{note_part}"
+                )
+            else:
+                today_mark = " ★" if day_dt == today_taipei else ""
+                btn_label = f"**{day_dt.day}**{today_mark}\n{default_name}"
+                tooltip = f"民國 {roc_str}（{iso_str}）\n原班：{default_name}（{default_id}）"
+
+            day_cols[col_idx].button(
+                btn_label,
+                key=f"cal_day_{iso_str}",
+                type="primary" if is_selected else "secondary",
+                width="stretch",
+                help=tooltip,
+                on_click=_on_day_click,
+                args=(day_dt, unique_docs, substitutes_map),
+            )
 
     st.markdown("")
 
-    # 設定／清除代班醫師面板
+    # 設定／清除代班醫師面板（與日曆完全雙向聯動）
     if can_edit_schedule:
         with st.container(border=True):
             st.markdown("##### ✏️ 設定或清除代班醫師（支援單日或起訖區間）")
-            default_picker_date = (
-                today_taipei
-                if (today_taipei.year == cal_year and today_taipei.month == cal_month)
-                else date(cal_year, cal_month, 1)
-            )
             f_col1, f_col2, f_col3 = st.columns([1.1, 1.1, 1.5])
             with f_col1:
-                start_dt = st.date_input("起始日期", value=default_picker_date, key="sub_start_date")
+                start_dt = st.date_input(
+                    "起始日期",
+                    key="sub_start_date",
+                    on_change=_on_start_date_change,
+                )
             with f_col2:
-                end_dt = st.date_input("結束日期", value=start_dt, key="sub_end_date")
+                end_dt = st.date_input(
+                    "結束日期",
+                    key="sub_end_date",
+                    on_change=_on_end_date_change,
+                )
             with f_col3:
-                unique_docs = get_unique_default_doctors(custom_doctor_map)
                 doc_options = [f"{name}（{doc_id}）" for name, doc_id in unique_docs] + ["✏️ 自訂其他醫師"]
                 selected_doc_opt = st.selectbox("代班醫師", options=doc_options, key="sub_doctor_choice")
 
@@ -1025,9 +1086,19 @@ else:
             if selected_doc_opt == "✏️ 自訂其他醫師":
                 c_col1, c_col2 = st.columns(2)
                 with c_col1:
-                    custom_name = st.text_input("代班醫師姓名", max_chars=30, placeholder="例如：王大明")
+                    custom_name = st.text_input(
+                        "代班醫師姓名",
+                        max_chars=30,
+                        placeholder="例如：王大明",
+                        key="sub_custom_name",
+                    )
                 with c_col2:
-                    custom_id = st.text_input("代班醫師編號", max_chars=20, placeholder="例如：18001")
+                    custom_id = st.text_input(
+                        "代班醫師編號",
+                        max_chars=20,
+                        placeholder="例如：18001",
+                        key="sub_custom_id",
+                    )
             else:
                 chosen_idx = doc_options.index(selected_doc_opt)
                 custom_name, custom_id = unique_docs[chosen_idx]
@@ -1108,27 +1179,35 @@ else:
                     except (ValueError, ScheduleStoreError) as exc:
                         st.error(str(exc))
 
-    # 已設定代班清單檢視
+    # 已設定代班明細（以年、月下拉選單篩選）
     st.markdown("#### 📋 已設定代班明細")
-    filter_mode = st.segmented_control(
-        "檢視範圍",
-        options=[f"僅顯示 {cal_year} 年 {cal_month} 月", f"顯示 {cal_year} 全年", "顯示全部紀錄"],
-        default=f"僅顯示 {cal_year} 年 {cal_month} 月",
-        label_visibility="collapsed",
-    )
+    det_c1, det_c2, _ = st.columns([1.2, 0.9, 2.5])
+    with det_c1:
+        detail_year = st.selectbox(
+            "查詢年份",
+            options=year_options,
+            key="detail_year",
+            format_func=lambda y: f"{y} 年（民國 {y - 1911}）",
+        )
+    with det_c2:
+        detail_month = st.selectbox(
+            "查詢月份",
+            options=list(range(1, 13)),
+            key="detail_month",
+            format_func=lambda m: f"{m} 月",
+        )
 
-    filtered_items: list[tuple[str, SubstituteDoctor]] = []
-    month_prefix = f"{cal_year:04d}-{cal_month:02d}-"
-    year_prefix = f"{cal_year:04d}-"
-    for iso_d, entry in sorted(substitutes_map.items()):
-        if filter_mode == f"僅顯示 {cal_year} 年 {cal_month} 月" and not iso_d.startswith(month_prefix):
-            continue
-        if filter_mode == f"顯示 {cal_year} 全年" and not iso_d.startswith(year_prefix):
-            continue
-        filtered_items.append((iso_d, entry))
+    month_prefix = f"{detail_year:04d}-{detail_month:02d}-"
+    filtered_items = [
+        (iso_d, entry)
+        for iso_d, entry in sorted(substitutes_map.items())
+        if iso_d.startswith(month_prefix)
+    ]
 
     if not filtered_items:
-        st.info("此範圍內目前沒有特別設定代班醫師，將全部依預設星期分配表帶入原醫師。")
+        st.info(
+            f"{detail_year} 年 {detail_month} 月目前沒有特別設定代班醫師，將全部依預設星期分配表帶入原醫師。"
+        )
     else:
         rows = []
         for iso_d, entry in filtered_items:
@@ -1150,7 +1229,7 @@ else:
     st.markdown(
         """
         <div class="privacy-footer">
-            <span>🔒 資安防護：所有年曆輸入皆經格式驗證與 XSS 跳脫，GitHub Token 僅由 Streamlit Secrets 安全讀取。</span>
+            <span>🔒 資安防護：所有年曆輸入皆經格式驗證與保護，憑證僅由雲端 Secrets 安全讀取。</span>
             <span>代班優先規則：開單日若於年曆有填代班，即改用代班醫師編號；未填則維持原值班醫師。</span>
         </div>
         """,
