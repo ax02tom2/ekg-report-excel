@@ -25,6 +25,7 @@ from schedule_store import (
     ScheduleStoreError,
     _build_github_contents_url,
     _resolve_local_file,
+    authenticate_schedule_account,
     authenticate_schedule_user,
     build_history_entry,
     expand_date_range,
@@ -219,11 +220,25 @@ class TestSecurityControls(unittest.TestCase):
         self.assertEqual(len(trimmed), MAX_HISTORY_ENTRIES)
 
     def test_multi_user_auth_blocks_empty_and_wrong_credentials(self) -> None:
-        users = load_schedule_users({"schedule_users": {"A12345": "pw123"}})
+        users = load_schedule_users(
+            {
+                "schedule_users": {"A12345": "pw123"},
+                "schedule_admins": {"boss": "super_strong_pw"},
+            }
+        )
         self.assertIsNone(authenticate_schedule_user("", "pw123", users))
         self.assertIsNone(authenticate_schedule_user("A12345", "", users))
         self.assertIsNone(authenticate_schedule_user("A12345", "pw124", users))
-        self.assertEqual(authenticate_schedule_user("A12345", "pw123", users), "A12345")
+
+        editor = authenticate_schedule_account("A12345", "pw123", users)
+        self.assertIsNotNone(editor)
+        self.assertEqual(editor.actor, "A12345")
+        self.assertFalse(editor.is_admin)
+
+        admin = authenticate_schedule_account("boss", "super_strong_pw", users)
+        self.assertIsNotNone(admin)
+        self.assertEqual(admin.actor, "boss")
+        self.assertTrue(admin.is_admin)
 
 
 if __name__ == "__main__":

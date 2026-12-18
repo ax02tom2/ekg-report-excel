@@ -28,7 +28,7 @@ from schedule_store import (
     ScheduleLoadResult,
     ScheduleStoreError,
     TAIPEI_TZ,
-    authenticate_schedule_user,
+    authenticate_schedule_account,
     build_history_entry,
     expand_date_range,
     load_admin_password,
@@ -312,6 +312,8 @@ if "cal_range_anchor" not in st.session_state:
     st.session_state["cal_range_anchor"] = None
 if "schedule_actor" not in st.session_state:
     st.session_state["schedule_actor"] = None
+if "schedule_is_admin" not in st.session_state:
+    st.session_state["schedule_is_admin"] = False
 if "login_fail_count" not in st.session_state:
     st.session_state["login_fail_count"] = 0
 if "login_lock_until" not in st.session_state:
@@ -862,21 +864,34 @@ else:
             "💻 目前為本機檔案模式。若部署於 Streamlit Cloud，請於 Secrets 設定 GitHub 同步參數以永久保存。"
         )
 
-    # 多人編輯身分驗證（於 Secrets 設定 [schedule_users] 或 SCHEDULE_ADMIN_PASSWORD 時啟用）
+    # 多人編輯身分驗證（雲端模式預設強制鎖定；於 Secrets 設定 [schedule_users] / [schedule_admins] 後登入編輯）
     can_edit_schedule = True
-    current_actor = st.session_state["schedule_actor"] or "未登入（尚未設定密碼）"
+    is_admin_user = bool(st.session_state["schedule_is_admin"])
+    current_actor = st.session_state["schedule_actor"] or "未登入（本機測試）"
 
-    if auth_required:
+    if schedule_result.backend == "github" and not auth_required:
+        can_edit_schedule = False
+        is_admin_user = False
+        st.warning(
+            "🔒 雲端模式已啟用編輯鎖定：請先於 Streamlit Cloud 的 Settings → Secrets "
+            "設定 `[schedule_users]` 或 `[schedule_admins]` 帳密後，即可登入編輯代班年曆。"
+        )
+    elif auth_required:
         if st.session_state["schedule_actor"]:
             bar_c1, bar_c2 = st.columns([3.5, 0.9])
             with bar_c1:
-                st.info(f"👤 目前編輯人員：**{st.session_state['schedule_actor']}**（所有修改將自動記錄於異動紀錄）")
+                role_badge = "🛡️ 管理員" if is_admin_user else "👤 編輯人員"
+                st.info(
+                    f"{role_badge}：**{st.session_state['schedule_actor']}**（所有修改將自動記錄於異動紀錄）"
+                )
             with bar_c2:
                 if st.button("🔓 登出", width="stretch"):
                     st.session_state["schedule_actor"] = None
+                    st.session_state["schedule_is_admin"] = False
                     st.rerun()
         else:
             can_edit_schedule = False
+            is_admin_user = False
             with st.container(border=True):
                 st.markdown("##### 🔐 編輯代班年曆請先登入（檢視日曆與報表不需登入）")
                 now_ts = time.time()
@@ -888,7 +903,7 @@ else:
                     with login_c1:
                         login_user = st.text_input(
                             "員編／帳號",
-                            placeholder="請輸入您的員編",
+                            placeholder="請輸入您的員編或管理員帳號",
                             max_chars=40,
                             key="login_username_input",
                         )
@@ -903,14 +918,15 @@ else:
                     with login_c3:
                         st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
                         if st.button("登入編輯", type="primary", width="stretch"):
-                            actor = authenticate_schedule_user(
+                            identity = authenticate_schedule_account(
                                 login_user,
                                 login_pwd,
                                 schedule_users,
                                 fallback_admin_password=admin_password,
                             )
-                            if actor:
-                                st.session_state["schedule_actor"] = actor
+                            if identity is not None:
+                                st.session_state["schedule_actor"] = identity.actor
+                                st.session_state["schedule_is_admin"] = identity.is_admin
                                 st.session_state["login_fail_count"] = 0
                                 st.session_state["login_lock_until"] = 0.0
                                 st.rerun()
@@ -921,7 +937,7 @@ else:
                                     st.session_state["login_fail_count"] = 0
                                     st.error("連續登入失敗 5 次，已暫時鎖定 60 秒。")
                                 else:
-                                    st.error("員編或密碼錯誤，請重新確認。")
+                                    st.error("帳號或密碼錯誤，請重新確認。")
 
     # 年份與月份切換列 + 同步／備份按鈕
     year_options = sorted(
@@ -1243,7 +1259,7 @@ else:
             )
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
 
-    # 唯讀異動紀錄（稽核留存）
+    # 唯讀異動紀錄（一般人員僅可檢視；僅 [schedule_admins] 管理員可清空）
     st.markdown("#### 🕒 行事曆異動紀錄")
     if not schedule_result.history:
         st.caption("目前尚無修改紀錄；未來每次設定或清除代班皆會自動記錄修改人員與時間。")
@@ -1259,6 +1275,37 @@ else:
             for h in schedule_result.history
         ]
         st.dataframe(pd.DataFrame(history_rows), hide_index=True, width="stretch")
+
+        if is_admin_user:
+            with st.expander("🗑️ 管理員專屬功能：清空網頁異動紀錄", expanded=False):
+                st.caption("僅管理員帳號可見此區塊；清空後僅清除網頁顯示紀錄，不影響已設定的代班日期。")
+                confirm_clear = st.checkbox(
+                    "我確認要清空目前所有異動紀錄",
+                    key="confirm_clear_history_cb",
+                )
+                if st.button(
+                    "確認清空異動紀錄",
+                    type="secondary",
+                    disabled=not confirm_clear,
+                    key="admin_clear_history_btn",
+                ):
+                    try:
+                        new_result = save_schedule(
+                            substitutes_map,
+                            secrets=_safe_secrets(),
+                            expected_sha=schedule_result.sha,
+                            commit_message=f"[{current_actor}] Clear audit history",
+                            history=[],
+                            new_history_entry=None,
+                        )
+                        st.session_state["schedule_result"] = new_result
+                        st.session_state["confirm_clear_history_cb"] = False
+                        st.success("已清空網頁異動紀錄。")
+                        st.rerun()
+                    except ScheduleConflictError as exc:
+                        st.error(str(exc))
+                    except ScheduleStoreError as exc:
+                        st.error(str(exc))
 
     st.markdown(
         """

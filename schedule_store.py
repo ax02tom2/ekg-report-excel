@@ -66,6 +66,15 @@ class ScheduleUser:
     username: str
     display_name: str
     password: str
+    is_admin: bool = False
+
+
+@dataclass(frozen=True)
+class AuthIdentity:
+    """登入驗證通過後的使用者身分與權限。"""
+
+    actor: str
+    is_admin: bool = False
 
 
 @dataclass(frozen=True)
@@ -295,32 +304,15 @@ def verify_admin_password(provided: str, expected: str | None) -> bool:
     return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
 
 
-def load_schedule_users(secrets: Mapping[str, Any] | None = None) -> dict[str, ScheduleUser]:
-    """從 Streamlit Secrets 載入多人帳號表 [schedule_users]。
-
-    支援兩種格式：
-      1) 精簡格式（員編 = 密碼）：
-         [schedule_users]
-         "A12345" = "A12345"
-      2) 完整格式（含顯示姓名）：
-         [schedule_users.A12345]
-         name = "林護理師"
-         password = "密碼"
-    """
-    if secrets is None:
+def _parse_user_section(
+    raw_section: Any,
+    *,
+    is_admin: bool,
+) -> dict[str, ScheduleUser]:
+    if not isinstance(raw_section, Mapping):
         return {}
-    try:
-        raw_users = secrets.get("schedule_users") if hasattr(secrets, "get") else None
-        if raw_users is None and "schedule_users" in secrets:
-            raw_users = secrets["schedule_users"]
-    except Exception:
-        return {}
-
-    if not isinstance(raw_users, Mapping):
-        return {}
-
-    users: dict[str, ScheduleUser] = {}
-    for raw_key, raw_val in raw_users.items():
+    parsed: dict[str, ScheduleUser] = {}
+    for raw_key, raw_val in raw_section.items():
         username = _clean_text(raw_key, 40)
         if not username:
             continue
@@ -332,12 +324,78 @@ def load_schedule_users(secrets: Mapping[str, Any] | None = None) -> dict[str, S
             pwd = str(raw_val or "").strip()
             display = username
         if pwd:
-            users[username] = ScheduleUser(
+            parsed[username] = ScheduleUser(
                 username=username,
                 display_name=display,
                 password=pwd,
+                is_admin=is_admin,
             )
+    return parsed
+
+
+def _read_secrets_section(secrets: Mapping[str, Any] | None, section_name: str) -> Any:
+    if secrets is None:
+        return None
+    try:
+        raw = secrets.get(section_name) if hasattr(secrets, "get") else None
+        if raw is None and section_name in secrets:
+            raw = secrets[section_name]
+        return raw
+    except Exception:
+        return None
+
+
+def load_schedule_users(secrets: Mapping[str, Any] | None = None) -> dict[str, ScheduleUser]:
+    """從 Streamlit Secrets 載入一般編輯人員 [schedule_users] 與管理員 [schedule_admins]。
+
+    支援兩種格式：
+      1) 精簡格式（員編 = 密碼）：
+         [schedule_users]
+         "A12345" = "A12345"
+         [schedule_admins]
+         "admin" = "強密碼"
+      2) 完整格式（含顯示姓名）：
+         [schedule_users.A12345]
+         name = "林護理師"
+         password = "密碼"
+    """
+    users = _parse_user_section(_read_secrets_section(secrets, "schedule_users"), is_admin=False)
+    admins = _parse_user_section(_read_secrets_section(secrets, "schedule_admins"), is_admin=True)
+    # 若同一帳號同時列於兩處，以管理員權限為準
+    users.update(admins)
     return users
+
+
+def authenticate_schedule_account(
+    username: str,
+    password: str,
+    users: Mapping[str, ScheduleUser],
+    fallback_admin_password: str | None = None,
+) -> AuthIdentity | None:
+    """驗證編輯人員／管理員身分，成功回傳 AuthIdentity，失敗回傳 None。
+
+    一律以常數時間比對，不洩漏帳號是否存在或角色資訊。
+    """
+    clean_user = _clean_text(username, 40)
+    clean_pwd = str(password or "").strip()
+
+    if users:
+        if not clean_user or not clean_pwd:
+            return None
+        matched: AuthIdentity | None = None
+        for uname, user_obj in users.items():
+            user_ok = hmac.compare_digest(clean_user.encode("utf-8"), uname.encode("utf-8"))
+            pwd_ok = hmac.compare_digest(clean_pwd.encode("utf-8"), user_obj.password.encode("utf-8"))
+            if user_ok and pwd_ok:
+                matched = AuthIdentity(actor=user_obj.display_name, is_admin=user_obj.is_admin)
+        return matched
+
+    if fallback_admin_password:
+        if not clean_user or not verify_admin_password(clean_pwd, fallback_admin_password):
+            return None
+        return AuthIdentity(actor=clean_user, is_admin=True)
+
+    return AuthIdentity(actor=clean_user or "未設定帳號", is_admin=False)
 
 
 def authenticate_schedule_user(
@@ -346,30 +404,14 @@ def authenticate_schedule_user(
     users: Mapping[str, ScheduleUser],
     fallback_admin_password: str | None = None,
 ) -> str | None:
-    """驗證編輯人員身分，成功回傳顯示名稱（用於異動紀錄），失敗回傳 None。
-
-    一律以常數時間比對，不洩漏帳號是否存在。
-    """
-    clean_user = _clean_text(username, 40)
-    clean_pwd = str(password or "").strip()
-
-    if users:
-        if not clean_user or not clean_pwd:
-            return None
-        matched_display: str | None = None
-        for uname, user_obj in users.items():
-            user_ok = hmac.compare_digest(clean_user.encode("utf-8"), uname.encode("utf-8"))
-            pwd_ok = hmac.compare_digest(clean_pwd.encode("utf-8"), user_obj.password.encode("utf-8"))
-            if user_ok and pwd_ok:
-                matched_display = user_obj.display_name
-        return matched_display
-
-    if fallback_admin_password:
-        if not clean_user or not verify_admin_password(clean_pwd, fallback_admin_password):
-            return None
-        return clean_user
-
-    return clean_user or "未設定帳號"
+    """相容舊介面：驗證通過回傳顯示名稱，失敗回傳 None。"""
+    identity = authenticate_schedule_account(
+        username,
+        password,
+        users,
+        fallback_admin_password=fallback_admin_password,
+    )
+    return identity.actor if identity is not None else None
 
 
 def expand_date_range(start_date: date, end_date: date) -> list[str]:

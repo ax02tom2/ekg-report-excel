@@ -54,11 +54,15 @@ GITHUB_REPO = "ax02tom2/ekg-schedule-data"
 GITHUB_BRANCH = "main"
 GITHUB_SCHEDULE_PATH = "data/substitute_schedule.json"
 
-# 多人編輯權限與異動紀錄設定（每位同仁一行：員編 = 密碼）
+# 多人編輯權限（一般人員：可改代班，不可刪除異動紀錄）
 # 若人員離職或異動，直接刪除該行即可，不影響其他人
 [schedule_users]
 "A12345" = "A12345"
 "A67890" = "A67890"
+
+# 管理員權限（可改代班，且額外擁有清空網頁異動紀錄權限；建議使用專屬強密碼）
+[schedule_admins]
+"您的管理員帳號" = "您的專屬強密碼"
 
 # （選配）若希望異動紀錄同時顯示「姓名（員編）」，也可改用以下寫法：
 # [schedule_users.A12345]
