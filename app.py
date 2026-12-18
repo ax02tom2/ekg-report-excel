@@ -284,7 +284,6 @@ HERO_HTML = """
     </svg>
 </div>
 """
-st.markdown(HERO_HTML, unsafe_allow_html=True)
 
 # ---------------------------------------------------------------------------
 # Session State 初始化與代班年曆載入
@@ -357,11 +356,102 @@ substitutes_map: dict[str, SubstituteDoctor] = schedule_result.substitutes
 schedule_users = load_schedule_users(secrets=_safe_secrets())
 admin_password = load_admin_password(secrets=_safe_secrets())
 auth_required = bool(schedule_users or admin_password)
+site_auth_required = bool(auth_required or schedule_result.backend == "github")
 
 # ---------------------------------------------------------------------------
-# 側邊欄：選項、預設醫師表與同步狀態
+# 全站登入驗證閘門（未登入前不渲染任何內部資訊、側邊欄、醫師名單或年曆）
+# ---------------------------------------------------------------------------
+if site_auth_required and not st.session_state["schedule_actor"]:
+    st.markdown(
+        """
+        <style>
+        [data-testid="stSidebar"], [data-testid="collapsedControl"] {
+            display: none !important;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.markdown("<div style='height:40px'></div>", unsafe_allow_html=True)
+    _, login_col, _ = st.columns([1.0, 1.8, 1.0])
+    with login_col:
+        with st.container(border=True):
+            st.markdown("### 🔐 12 導程心電圖・門診報表系統")
+            st.caption("本系統僅供院內授權人員使用，請先登入後再操作報表與代班年曆。")
+
+            if schedule_result.backend == "github" and not auth_required:
+                st.warning(
+                    "🔒 雲端模式已啟用全站存取鎖定：請先於 Streamlit Cloud 的 Settings → Secrets "
+                    "設定 `[schedule_users]` 或 `[schedule_admins]` 帳密後，即可登入使用。"
+                )
+            else:
+                now_ts = time.time()
+                lock_remain = int(st.session_state["login_lock_until"] - now_ts)
+                if lock_remain > 0:
+                    st.error(f"連續登入失敗次數過多，請於 {lock_remain} 秒後再試。")
+                else:
+                    with st.form("full_site_login_form", clear_on_submit=False):
+                        login_user = st.text_input(
+                            "員編／帳號",
+                            placeholder="請輸入您的員編或管理員帳號",
+                            max_chars=40,
+                            key="login_username_input",
+                        )
+                        login_pwd = st.text_input(
+                            "密碼",
+                            type="password",
+                            placeholder="請輸入密碼",
+                            max_chars=64,
+                            key="login_password_input",
+                        )
+                        submitted = st.form_submit_button(
+                            "🔐 登入系統",
+                            type="primary",
+                            width="stretch",
+                        )
+                        if submitted:
+                            identity = authenticate_schedule_account(
+                                login_user,
+                                login_pwd,
+                                schedule_users,
+                                fallback_admin_password=admin_password,
+                            )
+                            if identity is not None:
+                                st.session_state["schedule_actor"] = identity.actor
+                                st.session_state["schedule_is_admin"] = identity.is_admin
+                                st.session_state["login_fail_count"] = 0
+                                st.session_state["login_lock_until"] = 0.0
+                                st.rerun()
+                            else:
+                                st.session_state["login_fail_count"] += 1
+                                if st.session_state["login_fail_count"] >= 5:
+                                    st.session_state["login_lock_until"] = time.time() + 60
+                                    st.session_state["login_fail_count"] = 0
+                                    st.error("連續登入失敗 5 次，已暫時鎖定 60 秒。")
+                                else:
+                                    st.error("帳號或密碼錯誤，請重新確認。")
+
+            st.caption("🔒 登入後可同時使用「報表產生器」與「代班醫師年曆」，所有年曆異動皆自動留存紀錄。")
+    st.stop()
+
+is_admin_user = bool(st.session_state["schedule_is_admin"])
+current_actor = st.session_state["schedule_actor"] or "未登入（本機測試）"
+can_edit_schedule = True
+
+st.markdown(HERO_HTML, unsafe_allow_html=True)
+
+# ---------------------------------------------------------------------------
+# 側邊欄：登入身分、選項、預設醫師表與同步狀態
 # ---------------------------------------------------------------------------
 with st.sidebar:
+    if site_auth_required and st.session_state["schedule_actor"]:
+        role_badge = "🛡️ 管理員" if is_admin_user else "👤 編輯人員"
+        st.info(f"{role_badge}：**{st.session_state['schedule_actor']}**")
+        if st.button("🔓 登出系統", width="stretch", key="sidebar_logout_btn"):
+            st.session_state["schedule_actor"] = None
+            st.session_state["schedule_is_admin"] = False
+            st.rerun()
+        st.divider()
     sort_option = st.selectbox(
         "輸出排序方式",
         options=[
@@ -866,81 +956,6 @@ else:
         st.warning(
             "💻 目前為本機檔案模式。若部署於 Streamlit Cloud，請於 Secrets 設定 GitHub 同步參數以永久保存。"
         )
-
-    # 多人編輯身分驗證（雲端模式預設強制鎖定；於 Secrets 設定 [schedule_users] / [schedule_admins] 後登入編輯）
-    can_edit_schedule = True
-    is_admin_user = bool(st.session_state["schedule_is_admin"])
-    current_actor = st.session_state["schedule_actor"] or "未登入（本機測試）"
-
-    if schedule_result.backend == "github" and not auth_required:
-        can_edit_schedule = False
-        is_admin_user = False
-        st.warning(
-            "🔒 雲端模式已啟用編輯鎖定：請先於 Streamlit Cloud 的 Settings → Secrets "
-            "設定 `[schedule_users]` 或 `[schedule_admins]` 帳密後，即可登入編輯代班年曆。"
-        )
-    elif auth_required:
-        if st.session_state["schedule_actor"]:
-            bar_c1, bar_c2 = st.columns([3.5, 0.9])
-            with bar_c1:
-                role_badge = "🛡️ 管理員" if is_admin_user else "👤 編輯人員"
-                st.info(
-                    f"{role_badge}：**{st.session_state['schedule_actor']}**（所有修改將自動記錄於異動紀錄）"
-                )
-            with bar_c2:
-                if st.button("🔓 登出", width="stretch"):
-                    st.session_state["schedule_actor"] = None
-                    st.session_state["schedule_is_admin"] = False
-                    st.rerun()
-        else:
-            can_edit_schedule = False
-            is_admin_user = False
-            with st.container(border=True):
-                st.markdown("##### 🔐 編輯代班年曆請先登入（檢視日曆與報表不需登入）")
-                now_ts = time.time()
-                lock_remain = int(st.session_state["login_lock_until"] - now_ts)
-                if lock_remain > 0:
-                    st.error(f"登入失敗次數過多，請於 {lock_remain} 秒後再試。")
-                else:
-                    login_c1, login_c2, login_c3 = st.columns([1.4, 1.4, 0.9])
-                    with login_c1:
-                        login_user = st.text_input(
-                            "員編／帳號",
-                            placeholder="請輸入您的員編或管理員帳號",
-                            max_chars=40,
-                            key="login_username_input",
-                        )
-                    with login_c2:
-                        login_pwd = st.text_input(
-                            "密碼",
-                            type="password",
-                            placeholder="請輸入密碼",
-                            max_chars=64,
-                            key="login_password_input",
-                        )
-                    with login_c3:
-                        st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-                        if st.button("登入編輯", type="primary", width="stretch"):
-                            identity = authenticate_schedule_account(
-                                login_user,
-                                login_pwd,
-                                schedule_users,
-                                fallback_admin_password=admin_password,
-                            )
-                            if identity is not None:
-                                st.session_state["schedule_actor"] = identity.actor
-                                st.session_state["schedule_is_admin"] = identity.is_admin
-                                st.session_state["login_fail_count"] = 0
-                                st.session_state["login_lock_until"] = 0.0
-                                st.rerun()
-                            else:
-                                st.session_state["login_fail_count"] += 1
-                                if st.session_state["login_fail_count"] >= 5:
-                                    st.session_state["login_lock_until"] = time.time() + 60
-                                    st.session_state["login_fail_count"] = 0
-                                    st.error("連續登入失敗 5 次，已暫時鎖定 60 秒。")
-                                else:
-                                    st.error("帳號或密碼錯誤，請重新確認。")
 
     # 年份與月份切換列 + 同步／備份按鈕
     year_options = sorted(
