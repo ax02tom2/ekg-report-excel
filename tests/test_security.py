@@ -20,16 +20,21 @@ from ekg_parser import (
 )
 from schedule_store import (
     MAX_BATCH_RANGE_DAYS,
+    MAX_HISTORY_ENTRIES,
     MAX_SCHEDULE_ENTRIES,
     ScheduleStoreError,
     _build_github_contents_url,
     _resolve_local_file,
+    authenticate_schedule_user,
+    build_history_entry,
     expand_date_range,
     load_github_config,
     load_schedule,
+    load_schedule_users,
     parse_schedule_json,
     validate_github_branch,
     validate_github_repo,
+    validate_history_list,
     validate_schedule_rel_path,
     validate_substitutes_map,
     verify_admin_password,
@@ -196,6 +201,29 @@ class TestSecurityControls(unittest.TestCase):
         self.assertFalse(verify_admin_password("", "secret123"))
         self.assertFalse(verify_admin_password("wrong", "secret123"))
         self.assertTrue(verify_admin_password("secret123", "secret123"))
+
+    def test_history_sanitization_and_cap(self) -> None:
+        entry = build_history_entry(
+            actor="<script>alert(1)</script>A123",
+            action="設定代班\x00",
+            date_list=["2026-12-22", "2026-12-24"],
+            detail="<b>測試</b>",
+        )
+        self.assertNotIn("<", entry.actor)
+        self.assertNotIn(">", entry.actor)
+        self.assertNotIn("\x00", entry.action)
+        self.assertNotIn("<", entry.detail)
+
+        oversized = [entry] * (MAX_HISTORY_ENTRIES + 50)
+        trimmed = validate_history_list(oversized)
+        self.assertEqual(len(trimmed), MAX_HISTORY_ENTRIES)
+
+    def test_multi_user_auth_blocks_empty_and_wrong_credentials(self) -> None:
+        users = load_schedule_users({"schedule_users": {"A12345": "pw123"}})
+        self.assertIsNone(authenticate_schedule_user("", "pw123", users))
+        self.assertIsNone(authenticate_schedule_user("A12345", "", users))
+        self.assertIsNone(authenticate_schedule_user("A12345", "pw124", users))
+        self.assertEqual(authenticate_schedule_user("A12345", "pw123", users), "A12345")
 
 
 if __name__ == "__main__":

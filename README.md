@@ -54,8 +54,16 @@ GITHUB_REPO = "ax02tom2/ekg-schedule-data"
 GITHUB_BRANCH = "main"
 GITHUB_SCHEDULE_PATH = "data/substitute_schedule.json"
 
-# 選配：若未來希望限制只有知道密碼的人才能修改代班年曆，取消下行註解即可自動啟用
-# SCHEDULE_ADMIN_PASSWORD = "請設定強密碼"
+# 多人編輯權限與異動紀錄設定（每位同仁一行：員編 = 密碼）
+# 若人員離職或異動，直接刪除該行即可，不影響其他人
+[schedule_users]
+"A12345" = "A12345"
+"A67890" = "A67890"
+
+# （選配）若希望異動紀錄同時顯示「姓名（員編）」，也可改用以下寫法：
+# [schedule_users.A12345]
+# name = "林護理師"
+# password = "A12345"
 ```
 
 3. 儲存後回到網頁重新整理，側邊欄顯示 **「☁️ 雲端永久同步已啟用」** 即設定完成（之後休眠或重開網頁，年曆資料皆會永久保留）。

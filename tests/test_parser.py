@@ -20,8 +20,11 @@ from ekg_parser import (
 )
 from schedule_store import (
     ScheduleConflictError,
+    authenticate_schedule_user,
+    build_history_entry,
     expand_date_range,
     load_schedule,
+    load_schedule_users,
     save_schedule,
 )
 
@@ -145,11 +148,40 @@ class TestScheduleStore(unittest.TestCase):
                     doctor_id="10204", doctor_name="宋立勤", note="原醫師休假"
                 )
             }
-            saved = save_schedule(subs, secrets={}, local_base_dir=base)
+            entry = build_history_entry(
+                actor="A12345",
+                action="設定代班",
+                date_list=["2026-12-18"],
+                detail="改為 宋立勤（10204）",
+            )
+            saved = save_schedule(subs, secrets={}, local_base_dir=base, new_history_entry=entry)
             self.assertEqual(saved.backend, "local")
+            self.assertEqual(len(saved.history), 1)
+            self.assertEqual(saved.history[0].actor, "A12345")
 
             reloaded = load_schedule(secrets={}, local_base_dir=base)
             self.assertEqual(reloaded.substitutes, subs)
+            self.assertEqual(len(reloaded.history), 1)
+            self.assertEqual(reloaded.history[0].action, "設定代班")
+
+    def test_multi_user_auth_formats(self) -> None:
+        secrets = {
+            "schedule_users": {
+                "A12345": "A12345",
+                "B67890": {"name": "林護理師", "password": "secret_pw"},
+            }
+        }
+        users = load_schedule_users(secrets)
+        self.assertEqual(
+            authenticate_schedule_user("A12345", "A12345", users),
+            "A12345",
+        )
+        self.assertEqual(
+            authenticate_schedule_user("B67890", "secret_pw", users),
+            "林護理師（B67890）",
+        )
+        self.assertIsNone(authenticate_schedule_user("A12345", "wrong", users))
+        self.assertIsNone(authenticate_schedule_user("UNKNOWN", "A12345", users))
 
     def test_expand_date_range(self) -> None:
         dates = expand_date_range(date(2026, 12, 18), date(2026, 12, 20))

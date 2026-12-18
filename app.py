@@ -3,6 +3,7 @@ from __future__ import annotations
 import calendar
 from datetime import date, datetime
 import html
+import time
 import pandas as pd
 import streamlit as st
 
@@ -27,12 +28,14 @@ from schedule_store import (
     ScheduleLoadResult,
     ScheduleStoreError,
     TAIPEI_TZ,
+    authenticate_schedule_user,
+    build_history_entry,
     expand_date_range,
     load_admin_password,
     load_schedule,
+    load_schedule_users,
     save_schedule,
     serialize_schedule_json,
-    verify_admin_password,
 )
 
 st.set_page_config(
@@ -229,106 +232,24 @@ html, body, [class*="css"] {
     margin-top: 0.25rem;
 }
 
-/* 月曆網格樣式 */
-.cal-table {
-    width: 100%;
-    border-collapse: separate;
-    border-spacing: 6px;
-    table-layout: fixed;
+/* 月曆按鈕排版微調：讓日期與醫師名分行清楚、高度整齊 */
+.cal-grid-anchor + div [data-testid="stButton"] button,
+[data-testid="stVerticalBlock"] .cal-day-wrap button {
+    min-height: 62px;
+    padding: 0.38rem 0.25rem;
+    line-height: 1.45;
+    white-space: pre-line;
 }
 
-.cal-table th {
-    background: #E6F4F3;
+.cal-range-hint {
+    background: #E6F7F5;
+    border: 1px solid #99F6E4;
     color: #0F524C;
-    font-size: 0.85rem;
-    font-weight: 700;
-    padding: 0.5rem 0.25rem;
-    border-radius: 8px;
-    text-align: center;
-}
-
-.cal-table th.weekend {
-    background: #FCE7F3;
-    color: #9D174D;
-}
-
-.cal-cell {
-    vertical-align: top;
-    background: #FFFFFF;
-    border: 1px solid #D8E6E8;
     border-radius: 10px;
-    padding: 0.5rem 0.55rem;
-    height: 98px;
-}
-
-.cal-cell.empty {
-    background: #F8FAFC;
-    border-style: dashed;
-    border-color: #E2E8F0;
-}
-
-.cal-cell.today {
-    border: 2px solid #0F766E;
-    box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.14);
-}
-
-.cal-cell.sub {
-    background: #FFFBEB;
-    border: 1.5px solid #F59E0B;
-}
-
-.cal-day-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    margin-bottom: 0.3rem;
-}
-
-.cal-day-num {
-    font-size: 1rem;
-    font-weight: 700;
-    color: #132A2E;
-}
-
-.cal-roc {
-    font-size: 0.7rem;
-    color: #64748B;
-}
-
-.cal-doc-default {
-    font-size: 0.78rem;
-    color: #475569;
-    line-height: 1.35;
-}
-
-.cal-doc-id {
-    font-size: 0.72rem;
-    color: #64748B;
-}
-
-.cal-sub-badge {
-    display: inline-block;
-    background: #FEF3C7;
-    color: #92400E;
-    border: 1px solid #FCD34D;
-    border-radius: 6px;
-    padding: 0.12rem 0.38rem;
-    font-size: 0.74rem;
-    font-weight: 700;
-    margin-bottom: 0.2rem;
-}
-
-.cal-sub-note {
-    font-size: 0.7rem;
-    color: #B45309;
-    margin-top: 0.15rem;
-    word-break: break-word;
-}
-
-.cal-orig-strike {
-    font-size: 0.68rem;
-    color: #94A3B8;
-    text-decoration: line-through;
+    padding: 0.55rem 0.9rem;
+    font-size: 0.86rem;
+    font-weight: 500;
+    margin: 0.35rem 0 0.6rem 0;
 }
 
 .privacy-footer {
@@ -387,8 +308,14 @@ if "detail_year" not in st.session_state:
     st.session_state["detail_year"] = today_taipei.year
 if "detail_month" not in st.session_state:
     st.session_state["detail_month"] = today_taipei.month
-if "schedule_unlocked" not in st.session_state:
-    st.session_state["schedule_unlocked"] = False
+if "cal_range_anchor" not in st.session_state:
+    st.session_state["cal_range_anchor"] = None
+if "schedule_actor" not in st.session_state:
+    st.session_state["schedule_actor"] = None
+if "login_fail_count" not in st.session_state:
+    st.session_state["login_fail_count"] = 0
+if "login_lock_until" not in st.session_state:
+    st.session_state["login_lock_until"] = 0.0
 if "schedule_load_error" not in st.session_state:
     st.session_state["schedule_load_error"] = ""
 
@@ -422,7 +349,9 @@ if "schedule_result" not in st.session_state:
 
 schedule_result: ScheduleLoadResult = st.session_state["schedule_result"]
 substitutes_map: dict[str, SubstituteDoctor] = schedule_result.substitutes
+schedule_users = load_schedule_users(secrets=_safe_secrets())
 admin_password = load_admin_password(secrets=_safe_secrets())
+auth_required = bool(schedule_users or admin_password)
 
 # ---------------------------------------------------------------------------
 # 側邊欄：選項、預設醫師表與同步狀態
@@ -507,6 +436,7 @@ def _sync_calendar_to_month(year: int, month: int) -> None:
     st.session_state["calendar_month"] = month
     st.session_state["detail_year"] = year
     st.session_state["detail_month"] = month
+    st.session_state["cal_range_anchor"] = None
     target_dt = (
         today_taipei
         if (year == today_taipei.year and month == today_taipei.month)
@@ -551,9 +481,18 @@ def _on_cal_month_change() -> None:
 
 
 def _on_day_click(clicked_dt: date, unique_docs: list[tuple[str, str]], subs: dict[str, SubstituteDoctor]) -> None:
-    """點擊日曆日期時，聯動更新下方起訖日期與既有的代班資料。"""
-    st.session_state["sub_start_date"] = clicked_dt
-    st.session_state["sub_end_date"] = clicked_dt
+    """兩段式點選日曆日期：第 1 次點選起點，第 2 次點選終點自動拉出多日區間。"""
+    anchor: date | None = st.session_state.get("cal_range_anchor")
+    if anchor is None:
+        st.session_state["sub_start_date"] = clicked_dt
+        st.session_state["sub_end_date"] = clicked_dt
+        st.session_state["cal_range_anchor"] = clicked_dt
+    else:
+        start_d, end_d = (anchor, clicked_dt) if anchor <= clicked_dt else (clicked_dt, anchor)
+        st.session_state["sub_start_date"] = start_d
+        st.session_state["sub_end_date"] = end_d
+        st.session_state["cal_range_anchor"] = None
+
     st.session_state["calendar_year"] = clicked_dt.year
     st.session_state["calendar_month"] = clicked_dt.month
     st.session_state["detail_year"] = clicked_dt.year
@@ -579,6 +518,7 @@ def _on_day_click(clicked_dt: date, unique_docs: list[tuple[str, str]], subs: di
 
 def _on_start_date_change() -> None:
     s: date = st.session_state["sub_start_date"]
+    st.session_state["cal_range_anchor"] = None
     if st.session_state["sub_end_date"] < s:
         st.session_state["sub_end_date"] = s
     st.session_state["calendar_year"] = s.year
@@ -589,6 +529,7 @@ def _on_start_date_change() -> None:
 
 def _on_end_date_change() -> None:
     e: date = st.session_state["sub_end_date"]
+    st.session_state["cal_range_anchor"] = None
     if e < st.session_state["sub_start_date"]:
         st.session_state["sub_start_date"] = e
         st.session_state["calendar_year"] = e.year
@@ -921,28 +862,66 @@ else:
             "💻 目前為本機檔案模式。若部署於 Streamlit Cloud，請於 Secrets 設定 GitHub 同步參數以永久保存。"
         )
 
-    # 選配管理密碼（僅於 Secrets 設定 SCHEDULE_ADMIN_PASSWORD 時顯示）
+    # 多人編輯身分驗證（於 Secrets 設定 [schedule_users] 或 SCHEDULE_ADMIN_PASSWORD 時啟用）
     can_edit_schedule = True
-    if admin_password and not st.session_state["schedule_unlocked"]:
-        can_edit_schedule = False
-        with st.container(border=True):
-            st.markdown("##### 🔐 編輯代班年曆驗證")
-            pwd_col1, pwd_col2 = st.columns([2.2, 1.0])
-            with pwd_col1:
-                entered_pwd = st.text_input(
-                    "管理密碼",
-                    type="password",
-                    placeholder="請輸入年曆編輯密碼",
-                    label_visibility="collapsed",
-                    key="admin_pwd_input",
-                )
-            with pwd_col2:
-                if st.button("解鎖編輯", type="primary", width="stretch"):
-                    if verify_admin_password(entered_pwd, admin_password):
-                        st.session_state["schedule_unlocked"] = True
-                        st.rerun()
-                    else:
-                        st.error("密碼錯誤，無法解鎖編輯權限。")
+    current_actor = st.session_state["schedule_actor"] or "未登入（尚未設定密碼）"
+
+    if auth_required:
+        if st.session_state["schedule_actor"]:
+            bar_c1, bar_c2 = st.columns([3.5, 0.9])
+            with bar_c1:
+                st.info(f"👤 目前編輯人員：**{st.session_state['schedule_actor']}**（所有修改將自動記錄於異動紀錄）")
+            with bar_c2:
+                if st.button("🔓 登出", width="stretch"):
+                    st.session_state["schedule_actor"] = None
+                    st.rerun()
+        else:
+            can_edit_schedule = False
+            with st.container(border=True):
+                st.markdown("##### 🔐 編輯代班年曆請先登入（檢視日曆與報表不需登入）")
+                now_ts = time.time()
+                lock_remain = int(st.session_state["login_lock_until"] - now_ts)
+                if lock_remain > 0:
+                    st.error(f"登入失敗次數過多，請於 {lock_remain} 秒後再試。")
+                else:
+                    login_c1, login_c2, login_c3 = st.columns([1.4, 1.4, 0.9])
+                    with login_c1:
+                        login_user = st.text_input(
+                            "員編／帳號",
+                            placeholder="請輸入您的員編",
+                            max_chars=40,
+                            key="login_username_input",
+                        )
+                    with login_c2:
+                        login_pwd = st.text_input(
+                            "密碼",
+                            type="password",
+                            placeholder="請輸入密碼",
+                            max_chars=64,
+                            key="login_password_input",
+                        )
+                    with login_c3:
+                        st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                        if st.button("登入編輯", type="primary", width="stretch"):
+                            actor = authenticate_schedule_user(
+                                login_user,
+                                login_pwd,
+                                schedule_users,
+                                fallback_admin_password=admin_password,
+                            )
+                            if actor:
+                                st.session_state["schedule_actor"] = actor
+                                st.session_state["login_fail_count"] = 0
+                                st.session_state["login_lock_until"] = 0.0
+                                st.rerun()
+                            else:
+                                st.session_state["login_fail_count"] += 1
+                                if st.session_state["login_fail_count"] >= 5:
+                                    st.session_state["login_lock_until"] = time.time() + 60
+                                    st.session_state["login_fail_count"] = 0
+                                    st.error("連續登入失敗 5 次，已暫時鎖定 60 秒。")
+                                else:
+                                    st.error("員編或密碼錯誤，請重新確認。")
 
     # 年份與月份切換列 + 同步／備份按鈕
     year_options = sorted(
@@ -990,7 +969,9 @@ else:
             st.rerun()
     with nav_c7:
         backup_json = serialize_schedule_json(
-            substitutes_map, updated_at=schedule_result.updated_at or None
+            substitutes_map,
+            updated_at=schedule_result.updated_at or None,
+            history=schedule_result.history,
         )
         st.download_button(
             label="📥 備份",
@@ -1004,11 +985,28 @@ else:
     cal_month = st.session_state["calendar_month"]
     sel_start: date = st.session_state["sub_start_date"]
     sel_end: date = st.session_state["sub_end_date"]
+    range_anchor: date | None = st.session_state["cal_range_anchor"]
     unique_docs = get_unique_default_doctors(custom_doctor_map)
 
-    st.caption("點擊日曆上的日期即可自動帶入下方設定區間｜🟠 表示已設定代班醫師｜深綠底表示目前選取區間")
+    if range_anchor is not None:
+        st.markdown(
+            f'<div class="cal-range-hint">📌 已選取起始日：<strong>{range_anchor.isoformat()}</strong>'
+            f"（民國 {html.escape(to_roc_date(range_anchor))}）— 請再點選「結束日期」即可一次選取連續多天（再點同一天則為單日）。</div>",
+            unsafe_allow_html=True,
+        )
+    else:
+        span_days = (sel_end - sel_start).days + 1
+        span_text = (
+            f"{sel_start.isoformat()}（單日）"
+            if span_days == 1
+            else f"{sel_start.isoformat()} ～ {sel_end.isoformat()}（共 {span_days} 天）"
+        )
+        st.caption(
+            f"目前選取：{span_text}｜操作：點第 1 天設起點、點第 2 天拉出多日區間｜🟠 已設代班｜★ 今日"
+        )
 
-    # 互動式原生月曆（點擊即聯動下方起訖時間，零 HTML 注入風險）
+    # 互動式原生月曆（兩段點擊可選連續多天，日期與醫師名明確分行顯示）
+    st.markdown('<div class="cal-grid-anchor"></div>', unsafe_allow_html=True)
     weekday_headers = ["週一", "週二", "週三", "週四", "週五", "週六", "週日"]
     hdr_cols = st.columns(7, gap="small")
     for idx, h_label in enumerate(weekday_headers):
@@ -1036,7 +1034,7 @@ else:
             is_selected = sel_start <= day_dt <= sel_end
 
             if sub is not None:
-                btn_label = f"**{day_dt.day}** 🟠\n代：{sub.doctor_name}"
+                btn_label = f"**{day_dt.day}** 🟠  \n代：{sub.doctor_name}"
                 note_part = f"｜備註：{sub.note}" if sub.note else ""
                 tooltip = (
                     f"民國 {roc_str}（{iso_str}）\n"
@@ -1045,7 +1043,7 @@ else:
                 )
             else:
                 today_mark = " ★" if day_dt == today_taipei else ""
-                btn_label = f"**{day_dt.day}**{today_mark}\n{default_name}"
+                btn_label = f"**{day_dt.day}**{today_mark}  \n{default_name}"
                 tooltip = f"民國 {roc_str}（{iso_str}）\n原班：{default_name}（{default_id}）"
 
             day_cols[col_idx].button(
@@ -1063,7 +1061,7 @@ else:
     # 設定／清除代班醫師面板（與日曆完全雙向聯動）
     if can_edit_schedule:
         with st.container(border=True):
-            st.markdown("##### ✏️ 設定或清除代班醫師（支援單日或起訖區間）")
+            st.markdown("##### ✏️ 設定或清除代班醫師（支援單日或連續多日區間）")
             f_col1, f_col2, f_col3 = st.columns([1.1, 1.1, 1.5])
             with f_col1:
                 start_dt = st.date_input(
@@ -1127,18 +1125,28 @@ else:
                                 note=valid_note,
                             )
 
+                        note_suffix = f"（備註：{valid_note}）" if valid_note else ""
+                        history_entry = build_history_entry(
+                            actor=current_actor,
+                            action="設定代班",
+                            date_list=date_list,
+                            detail=f"改為 {valid_name}（{valid_id}）{note_suffix}",
+                        )
                         commit_msg = (
-                            f"Set substitute doctor {valid_id} for {date_list[0]}"
+                            f"[{current_actor}] Set substitute {valid_id} for {date_list[0]}"
                             if len(date_list) == 1
-                            else f"Set substitute doctor {valid_id} for {date_list[0]}..{date_list[-1]}"
+                            else f"[{current_actor}] Set substitute {valid_id} for {date_list[0]}..{date_list[-1]}"
                         )
                         new_result = save_schedule(
                             updated_subs,
                             secrets=_safe_secrets(),
                             expected_sha=schedule_result.sha,
                             commit_message=commit_msg,
+                            history=schedule_result.history,
+                            new_history_entry=history_entry,
                         )
                         st.session_state["schedule_result"] = new_result
+                        st.session_state["cal_range_anchor"] = None
                         st.success(f"已永久儲存 {len(date_list)} 天代班設定（{valid_name} / {valid_id}）。")
                         st.rerun()
                     except ScheduleConflictError as exc:
@@ -1151,28 +1159,37 @@ else:
                     try:
                         date_list = expand_date_range(start_dt, end_dt)
                         updated_subs = dict(substitutes_map)
-                        removed_count = 0
+                        removed_dates: list[str] = []
                         for iso_d in date_list:
                             if iso_d in updated_subs:
                                 del updated_subs[iso_d]
-                                removed_count += 1
+                                removed_dates.append(iso_d)
 
-                        if removed_count == 0:
+                        if not removed_dates:
                             st.info("此日期區間內目前沒有代班設定。")
                         else:
+                            history_entry = build_history_entry(
+                                actor=current_actor,
+                                action="清除代班",
+                                date_list=removed_dates,
+                                detail=f"恢復原值班醫師（共清除 {len(removed_dates)} 天）",
+                            )
                             commit_msg = (
-                                f"Clear substitute doctor for {date_list[0]}"
-                                if len(date_list) == 1
-                                else f"Clear substitute doctor for {date_list[0]}..{date_list[-1]}"
+                                f"[{current_actor}] Clear substitute for {removed_dates[0]}"
+                                if len(removed_dates) == 1
+                                else f"[{current_actor}] Clear substitute for {removed_dates[0]}..{removed_dates[-1]}"
                             )
                             new_result = save_schedule(
                                 updated_subs,
                                 secrets=_safe_secrets(),
                                 expected_sha=schedule_result.sha,
                                 commit_message=commit_msg,
+                                history=schedule_result.history,
+                                new_history_entry=history_entry,
                             )
                             st.session_state["schedule_result"] = new_result
-                            st.success(f"已清除 {removed_count} 天代班設定，並恢復為原值班醫師。")
+                            st.session_state["cal_range_anchor"] = None
+                            st.success(f"已清除 {len(removed_dates)} 天代班設定，並恢復為原值班醫師。")
                             st.rerun()
                     except ScheduleConflictError as exc:
                         st.error(str(exc))
@@ -1226,10 +1243,27 @@ else:
             )
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
 
+    # 唯讀異動紀錄（稽核留存）
+    st.markdown("#### 🕒 行事曆異動紀錄")
+    if not schedule_result.history:
+        st.caption("目前尚無修改紀錄；未來每次設定或清除代班皆會自動記錄修改人員與時間。")
+    else:
+        history_rows = [
+            {
+                "異動時間": h.timestamp,
+                "修改人員": h.actor,
+                "動作": h.action,
+                "日期區間": h.date_range,
+                "內容明細": h.detail,
+            }
+            for h in schedule_result.history
+        ]
+        st.dataframe(pd.DataFrame(history_rows), hide_index=True, width="stretch")
+
     st.markdown(
         """
         <div class="privacy-footer">
-            <span>🔒 資安防護：所有年曆輸入皆經格式驗證與保護，憑證僅由雲端 Secrets 安全讀取。</span>
+            <span>🔒 資安防護：所有年曆輸入皆經格式驗證與保護，憑證與人員帳號僅由雲端 Secrets 安全讀取。</span>
             <span>代班優先規則：開單日若於年曆有填代班，即改用代班醫師編號；未填則維持原值班醫師。</span>
         </div>
         """,

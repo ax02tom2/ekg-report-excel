@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -30,6 +30,7 @@ DEFAULT_GITHUB_BRANCH = "main"
 GITHUB_API_BASE = "https://api.github.com"
 
 MAX_SCHEDULE_ENTRIES = 2000
+MAX_HISTORY_ENTRIES = 200
 MAX_BATCH_RANGE_DAYS = 90
 MAX_REMOTE_BYTES = 2 * 1024 * 1024  # 2 MB
 REQUEST_TIMEOUT_SECONDS = 15
@@ -37,6 +38,7 @@ REQUEST_TIMEOUT_SECONDS = 15
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_CONTROL_OR_TAG_RE = re.compile(r"[\x00-\x1f\x7f<>]")
 
 
 class ScheduleStoreError(RuntimeError):
@@ -58,6 +60,26 @@ class GitHubConfig:
 
 
 @dataclass(frozen=True)
+class ScheduleUser:
+    """代班年曆可編輯人員設定（來源僅限 Streamlit Secrets）。"""
+
+    username: str
+    display_name: str
+    password: str
+
+
+@dataclass(frozen=True)
+class HistoryEntry:
+    """單筆代班年曆異動稽核紀錄（唯讀留存）。"""
+
+    timestamp: str
+    actor: str
+    action: str
+    date_range: str
+    detail: str
+
+
+@dataclass(frozen=True)
 class ScheduleLoadResult:
     """載入代班年曆的回傳結果。"""
 
@@ -66,6 +88,12 @@ class ScheduleLoadResult:
     backend: str  # "github" | "local"
     target_label: str
     updated_at: str = ""
+    history: tuple[HistoryEntry, ...] = ()
+
+
+def _clean_text(value: Any, max_len: int) -> str:
+    cleaned = _CONTROL_OR_TAG_RE.sub("", str(value or "")).strip()
+    return cleaned[:max_len]
 
 
 def validate_github_repo(repo: str) -> str:
@@ -147,15 +175,71 @@ def validate_substitutes_map(
     return dict(sorted(normalized.items()))
 
 
+def validate_history_list(raw_history: Any) -> list[HistoryEntry]:
+    """驗證並正規化異動稽核紀錄清單（最多保留 MAX_HISTORY_ENTRIES 筆）。"""
+    if not raw_history:
+        return []
+    if not isinstance(raw_history, list):
+        return []
+
+    entries: list[HistoryEntry] = []
+    for item in raw_history[:MAX_HISTORY_ENTRIES]:
+        if isinstance(item, HistoryEntry):
+            entries.append(
+                HistoryEntry(
+                    timestamp=_clean_text(item.timestamp, 32),
+                    actor=_clean_text(item.actor, 40) or "未命名",
+                    action=_clean_text(item.action, 24),
+                    date_range=_clean_text(item.date_range, 48),
+                    detail=_clean_text(item.detail, 140),
+                )
+            )
+        elif isinstance(item, Mapping):
+            entries.append(
+                HistoryEntry(
+                    timestamp=_clean_text(item.get("timestamp", ""), 32),
+                    actor=_clean_text(item.get("actor", ""), 40) or "未命名",
+                    action=_clean_text(item.get("action", ""), 24),
+                    date_range=_clean_text(item.get("date_range", ""), 48),
+                    detail=_clean_text(item.get("detail", ""), 140),
+                )
+            )
+    return entries
+
+
+def build_history_entry(
+    *,
+    actor: str,
+    action: str,
+    date_list: list[str],
+    detail: str,
+) -> HistoryEntry:
+    """建立一筆帶台灣時間戳記的異動紀錄。"""
+    now_str = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    if len(date_list) == 1:
+        date_range = date_list[0]
+    else:
+        date_range = f"{date_list[0]} ~ {date_list[-1]}（{len(date_list)}天）"
+    return HistoryEntry(
+        timestamp=now_str,
+        actor=_clean_text(actor, 40) or "未命名",
+        action=_clean_text(action, 24),
+        date_range=_clean_text(date_range, 48),
+        detail=_clean_text(detail, 140),
+    )
+
+
 def serialize_schedule_json(
     substitutes: Mapping[str, SubstituteDoctor],
     updated_at: str | None = None,
+    history: Iterable[HistoryEntry] | None = None,
 ) -> str:
-    """將代班年曆序列化為格式化 JSON 字串。"""
+    """將代班年曆與異動紀錄序列化為格式化 JSON 字串。"""
     validated = validate_substitutes_map(substitutes)
+    validated_history = validate_history_list(list(history) if history else [])
     timestamp = updated_at or datetime.now(TAIPEI_TZ).isoformat(timespec="seconds")
     payload = {
-        "version": 1,
+        "version": 2,
         "updated_at": timestamp,
         "substitutes": {
             iso_date: {
@@ -165,12 +249,24 @@ def serialize_schedule_json(
             }
             for iso_date, entry in validated.items()
         },
+        "history": [
+            {
+                "timestamp": h.timestamp,
+                "actor": h.actor,
+                "action": h.action,
+                "date_range": h.date_range,
+                "detail": h.detail,
+            }
+            for h in validated_history
+        ],
     }
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 
-def parse_schedule_json(raw_text: str) -> tuple[dict[str, SubstituteDoctor], str]:
-    """解析並驗證 JSON 文字，回傳 (代班對應表, updated_at)。"""
+def parse_schedule_json(
+    raw_text: str,
+) -> tuple[dict[str, SubstituteDoctor], str, list[HistoryEntry]]:
+    """解析並驗證 JSON 文字，回傳 (代班對應表, updated_at, 異動紀錄清單)。"""
     if len(raw_text.encode("utf-8")) > MAX_REMOTE_BYTES:
         raise ValueError("年曆檔案大小超過安全上限")
     try:
@@ -186,16 +282,94 @@ def parse_schedule_json(raw_text: str) -> tuple[dict[str, SubstituteDoctor], str
         raw_subs = {}
     substitutes = validate_substitutes_map(raw_subs)
     updated_at = str(data.get("updated_at", ""))[:40]
-    return substitutes, updated_at
+    history = validate_history_list(data.get("history", []))
+    return substitutes, updated_at, history
 
 
 def verify_admin_password(provided: str, expected: str | None) -> bool:
-    """使用常數時間比對驗證選配的管理密碼，防止時序攻擊。"""
+    """使用常數時間比對驗證管理密碼，防止時序攻擊。"""
     if not expected:
         return True
     if not provided:
         return False
     return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+
+def load_schedule_users(secrets: Mapping[str, Any] | None = None) -> dict[str, ScheduleUser]:
+    """從 Streamlit Secrets 載入多人帳號表 [schedule_users]。
+
+    支援兩種格式：
+      1) 精簡格式（員編 = 密碼）：
+         [schedule_users]
+         "A12345" = "A12345"
+      2) 完整格式（含顯示姓名）：
+         [schedule_users.A12345]
+         name = "林護理師"
+         password = "密碼"
+    """
+    if secrets is None:
+        return {}
+    try:
+        raw_users = secrets.get("schedule_users") if hasattr(secrets, "get") else None
+        if raw_users is None and "schedule_users" in secrets:
+            raw_users = secrets["schedule_users"]
+    except Exception:
+        return {}
+
+    if not isinstance(raw_users, Mapping):
+        return {}
+
+    users: dict[str, ScheduleUser] = {}
+    for raw_key, raw_val in raw_users.items():
+        username = _clean_text(raw_key, 40)
+        if not username:
+            continue
+        if isinstance(raw_val, Mapping):
+            pwd = str(raw_val.get("password", "")).strip()
+            name = _clean_text(raw_val.get("name", ""), 40)
+            display = f"{name}（{username}）" if name and name != username else username
+        else:
+            pwd = str(raw_val or "").strip()
+            display = username
+        if pwd:
+            users[username] = ScheduleUser(
+                username=username,
+                display_name=display,
+                password=pwd,
+            )
+    return users
+
+
+def authenticate_schedule_user(
+    username: str,
+    password: str,
+    users: Mapping[str, ScheduleUser],
+    fallback_admin_password: str | None = None,
+) -> str | None:
+    """驗證編輯人員身分，成功回傳顯示名稱（用於異動紀錄），失敗回傳 None。
+
+    一律以常數時間比對，不洩漏帳號是否存在。
+    """
+    clean_user = _clean_text(username, 40)
+    clean_pwd = str(password or "").strip()
+
+    if users:
+        if not clean_user or not clean_pwd:
+            return None
+        matched_display: str | None = None
+        for uname, user_obj in users.items():
+            user_ok = hmac.compare_digest(clean_user.encode("utf-8"), uname.encode("utf-8"))
+            pwd_ok = hmac.compare_digest(clean_pwd.encode("utf-8"), user_obj.password.encode("utf-8"))
+            if user_ok and pwd_ok:
+                matched_display = user_obj.display_name
+        return matched_display
+
+    if fallback_admin_password:
+        if not clean_user or not verify_admin_password(clean_pwd, fallback_admin_password):
+            return None
+        return clean_user
+
+    return clean_user or "未設定帳號"
 
 
 def expand_date_range(start_date: date, end_date: date) -> list[str]:
@@ -238,7 +412,7 @@ def load_github_config(secrets: Mapping[str, Any] | None = None) -> GitHubConfig
 
 
 def load_admin_password(secrets: Mapping[str, Any] | None = None) -> str | None:
-    """讀取選配的代班年曆管理密碼；未設定時回傳 None。"""
+    """讀取選配的單一代班年曆管理密碼；未設定時回傳 None。"""
     pwd = _read_secret(secrets, "SCHEDULE_ADMIN_PASSWORD")
     return pwd or None
 
@@ -278,7 +452,7 @@ def load_schedule(
     secrets: Mapping[str, Any] | None = None,
     local_base_dir: Path | None = None,
 ) -> ScheduleLoadResult:
-    """載入代班年曆：優先使用 GitHub 雲端儲存，未設定時退回本機 JSON。"""
+    """載入代班年曆與異動紀錄：優先使用 GitHub 雲端儲存，未設定時退回本機 JSON。"""
     try:
         cfg = load_github_config(secrets)
     except ValueError as exc:
@@ -298,9 +472,15 @@ def save_schedule(
     expected_sha: str | None = None,
     commit_message: str = "Update substitute doctor schedule",
     local_base_dir: Path | None = None,
+    history: Iterable[HistoryEntry] | None = None,
+    new_history_entry: HistoryEntry | None = None,
 ) -> ScheduleLoadResult:
-    """永久保存代班年曆：優先寫入 GitHub Repo，未設定時寫入本機 JSON。"""
+    """永久保存代班年曆與異動紀錄：優先寫入 GitHub Repo，未設定時寫入本機 JSON。"""
     validated = validate_substitutes_map(substitutes)
+    merged_history = validate_history_list(list(history) if history else [])
+    if new_history_entry is not None:
+        merged_history = [new_history_entry, *merged_history][:MAX_HISTORY_ENTRIES]
+
     try:
         cfg = load_github_config(secrets)
     except ValueError as exc:
@@ -312,10 +492,11 @@ def save_schedule(
             validated,
             expected_sha=expected_sha,
             commit_message=commit_message,
+            history=merged_history,
         )
 
     base_dir = local_base_dir or Path(__file__).resolve().parent
-    return _save_to_local(base_dir, validated)
+    return _save_to_local(base_dir, validated, history=merged_history)
 
 
 def _load_from_github(cfg: GitHubConfig) -> ScheduleLoadResult:
@@ -335,6 +516,7 @@ def _load_from_github(cfg: GitHubConfig) -> ScheduleLoadResult:
                 backend="github",
                 target_label=f"{cfg.repo} ({cfg.branch}:{cfg.file_path})",
                 updated_at="",
+                history=(),
             )
         if exc.code in {401, 403}:
             raise ScheduleStoreError("GitHub 權限驗證失敗，請檢查 Secrets 中的 GITHUB_TOKEN 權限與有效期限。") from None
@@ -353,11 +535,12 @@ def _load_from_github(cfg: GitHubConfig) -> ScheduleLoadResult:
             backend="github",
             target_label=f"{cfg.repo} ({cfg.branch}:{cfg.file_path})",
             updated_at="",
+            history=(),
         )
 
     try:
         decoded_text = base64.b64decode(encoded_content).decode("utf-8")
-        substitutes, updated_at = parse_schedule_json(decoded_text)
+        substitutes, updated_at, history = parse_schedule_json(decoded_text)
     except Exception as exc:
         raise ScheduleStoreError(f"雲端年曆內容格式無效：{exc}") from None
 
@@ -367,6 +550,7 @@ def _load_from_github(cfg: GitHubConfig) -> ScheduleLoadResult:
         backend="github",
         target_label=f"{cfg.repo} ({cfg.branch}:{cfg.file_path})",
         updated_at=updated_at,
+        history=tuple(history),
     )
 
 
@@ -376,9 +560,10 @@ def _save_to_github(
     *,
     expected_sha: str | None,
     commit_message: str,
+    history: list[HistoryEntry],
 ) -> ScheduleLoadResult:
     now_iso = datetime.now(TAIPEI_TZ).isoformat(timespec="seconds")
-    json_text = serialize_schedule_json(substitutes, updated_at=now_iso)
+    json_text = serialize_schedule_json(substitutes, updated_at=now_iso, history=history)
     encoded_b64 = base64.b64encode(json_text.encode("utf-8")).decode("ascii")
 
     safe_commit_msg = re.sub(r"[\x00-\x1f\x7f]", " ", commit_message).strip()[:120]
@@ -408,7 +593,7 @@ def _save_to_github(
     except HTTPError as exc:
         if exc.code in {409, 422}:
             raise ScheduleConflictError(
-                "雲端年曆已被其他裝置更新，請先點選「重新同步雲端年曆」後再儲存。"
+                "雲端年曆已被其他同仁更新，請先點選「🔄 同步」載入最新版本後再儲存。"
             ) from None
         if exc.code in {401, 403}:
             raise ScheduleStoreError(
@@ -427,6 +612,7 @@ def _save_to_github(
         backend="github",
         target_label=f"{cfg.repo} ({cfg.branch}:{cfg.file_path})",
         updated_at=now_iso,
+        history=tuple(history),
     )
 
 
@@ -439,11 +625,12 @@ def _load_from_local(base_dir: Path) -> ScheduleLoadResult:
             backend="local",
             target_label=DEFAULT_SCHEDULE_REL_PATH,
             updated_at="",
+            history=(),
         )
 
     try:
         raw_text = target.read_text(encoding="utf-8")
-        substitutes, updated_at = parse_schedule_json(raw_text)
+        substitutes, updated_at, history = parse_schedule_json(raw_text)
     except Exception as exc:
         raise ScheduleStoreError(f"本機年曆檔案讀取失敗：{exc}") from None
 
@@ -453,18 +640,21 @@ def _load_from_local(base_dir: Path) -> ScheduleLoadResult:
         backend="local",
         target_label=DEFAULT_SCHEDULE_REL_PATH,
         updated_at=updated_at,
+        history=tuple(history),
     )
 
 
 def _save_to_local(
     base_dir: Path,
     substitutes: Mapping[str, SubstituteDoctor],
+    *,
+    history: list[HistoryEntry],
 ) -> ScheduleLoadResult:
     target = _resolve_local_file(base_dir)
     target.parent.mkdir(parents=True, exist_ok=True)
 
     now_iso = datetime.now(TAIPEI_TZ).isoformat(timespec="seconds")
-    json_text = serialize_schedule_json(substitutes, updated_at=now_iso)
+    json_text = serialize_schedule_json(substitutes, updated_at=now_iso, history=history)
 
     # 原子性寫入，避免中斷造成檔案損毀
     fd, tmp_name = tempfile.mkstemp(prefix=".sub_sched_", suffix=".tmp", dir=str(target.parent))
@@ -483,4 +673,5 @@ def _save_to_local(
         backend="local",
         target_label=DEFAULT_SCHEDULE_REL_PATH,
         updated_at=now_iso,
+        history=tuple(history),
     )
