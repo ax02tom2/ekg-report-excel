@@ -238,6 +238,23 @@ def build_history_entry(
     )
 
 
+def delete_history_entries(
+    history: Iterable[HistoryEntry],
+    indices_to_delete: Iterable[int],
+) -> tuple[list[HistoryEntry], int]:
+    """依 0-based 索引移除指定的異動紀錄，回傳 (剩餘紀錄清單, 實際移除筆數)。"""
+    items = list(history)
+    valid_indices = {
+        idx
+        for idx in indices_to_delete
+        if isinstance(idx, int) and not isinstance(idx, bool) and 0 <= idx < len(items)
+    }
+    if not valid_indices:
+        return items, 0
+    remaining = [entry for idx, entry in enumerate(items) if idx not in valid_indices]
+    return remaining, len(valid_indices)
+
+
 def serialize_schedule_json(
     substitutes: Mapping[str, SubstituteDoctor],
     updated_at: str | None = None,

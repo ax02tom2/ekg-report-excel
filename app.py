@@ -30,6 +30,7 @@ from schedule_store import (
     TAIPEI_TZ,
     authenticate_schedule_account,
     build_history_entry,
+    delete_history_entries,
     expand_date_range,
     load_admin_password,
     load_schedule,
@@ -320,6 +321,8 @@ if "login_lock_until" not in st.session_state:
     st.session_state["login_lock_until"] = 0.0
 if "schedule_load_error" not in st.session_state:
     st.session_state["schedule_load_error"] = ""
+if "history_table_ver" not in st.session_state:
+    st.session_state["history_table_ver"] = 0
 
 
 def _safe_secrets():
@@ -1259,7 +1262,7 @@ else:
             )
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
 
-    # 唯讀異動紀錄（一般人員僅可檢視；僅 [schedule_admins] 管理員可清空）
+    # 唯讀異動紀錄（一般人員僅可檢視；僅 [schedule_admins] 管理員可勾選刪除指定紀錄或全部清空）
     st.markdown("#### 🕒 行事曆異動紀錄")
     if not schedule_result.history:
         st.caption("目前尚無修改紀錄；未來每次設定或清除代班皆會自動記錄修改人員與時間。")
@@ -1274,38 +1277,90 @@ else:
             }
             for h in schedule_result.history
         ]
-        st.dataframe(pd.DataFrame(history_rows), hide_index=True, width="stretch")
+        history_df = pd.DataFrame(history_rows)
 
         if is_admin_user:
-            with st.expander("🗑️ 管理員專屬功能：清空網頁異動紀錄", expanded=False):
-                st.caption("僅管理員帳號可見此區塊；清空後僅清除網頁顯示紀錄，不影響已設定的代班日期。")
-                confirm_clear = st.checkbox(
-                    "我確認要清空目前所有異動紀錄",
-                    key="confirm_clear_history_cb",
+            st.caption("🛡️ 管理員模式：可直接勾選表格左側核取方塊，刪除指定的單筆或多筆異動紀錄（不影響已設定的代班日期）。")
+            history_event = st.dataframe(
+                history_df,
+                hide_index=True,
+                width="stretch",
+                on_select="rerun",
+                selection_mode="multi-row",
+                key=f"admin_history_table_{st.session_state['history_table_ver']}",
+            )
+            selected_rows: list[int] = list(history_event.selection.rows) if history_event and history_event.selection else []
+
+            adm_c1, adm_c2 = st.columns([1.6, 1.4])
+            with adm_c1:
+                del_label = (
+                    f"🗑️ 刪除已勾選的 {len(selected_rows)} 筆紀錄"
+                    if selected_rows
+                    else "🗑️ 刪除已勾選紀錄（請先於上方勾選）"
                 )
                 if st.button(
-                    "確認清空異動紀錄",
-                    type="secondary",
-                    disabled=not confirm_clear,
-                    key="admin_clear_history_btn",
+                    del_label,
+                    type="primary" if selected_rows else "secondary",
+                    disabled=not selected_rows,
+                    width="stretch",
+                    key="admin_delete_selected_history_btn",
                 ):
                     try:
-                        new_result = save_schedule(
-                            substitutes_map,
-                            secrets=_safe_secrets(),
-                            expected_sha=schedule_result.sha,
-                            commit_message=f"[{current_actor}] Clear audit history",
-                            history=[],
-                            new_history_entry=None,
+                        remaining_history, deleted_count = delete_history_entries(
+                            schedule_result.history,
+                            selected_rows,
                         )
-                        st.session_state["schedule_result"] = new_result
-                        st.session_state["confirm_clear_history_cb"] = False
-                        st.success("已清空網頁異動紀錄。")
-                        st.rerun()
+                        if deleted_count > 0:
+                            new_result = save_schedule(
+                                substitutes_map,
+                                secrets=_safe_secrets(),
+                                expected_sha=schedule_result.sha,
+                                commit_message=f"[{current_actor}] Delete {deleted_count} audit history entries",
+                                history=remaining_history,
+                                new_history_entry=None,
+                            )
+                            st.session_state["schedule_result"] = new_result
+                            st.session_state["history_table_ver"] += 1
+                            st.success(f"已刪除 {deleted_count} 筆異動紀錄。")
+                            st.rerun()
                     except ScheduleConflictError as exc:
                         st.error(str(exc))
                     except ScheduleStoreError as exc:
                         st.error(str(exc))
+
+            with adm_c2:
+                with st.expander("🧹 清空全部異動紀錄", expanded=False):
+                    confirm_clear = st.checkbox(
+                        "確認清空全部異動紀錄",
+                        key="confirm_clear_history_cb",
+                    )
+                    if st.button(
+                        "確認全部清空",
+                        type="secondary",
+                        disabled=not confirm_clear,
+                        width="stretch",
+                        key="admin_clear_history_btn",
+                    ):
+                        try:
+                            new_result = save_schedule(
+                                substitutes_map,
+                                secrets=_safe_secrets(),
+                                expected_sha=schedule_result.sha,
+                                commit_message=f"[{current_actor}] Clear audit history",
+                                history=[],
+                                new_history_entry=None,
+                            )
+                            st.session_state["schedule_result"] = new_result
+                            st.session_state["confirm_clear_history_cb"] = False
+                            st.session_state["history_table_ver"] += 1
+                            st.success("已清空全部網頁異動紀錄。")
+                            st.rerun()
+                        except ScheduleConflictError as exc:
+                            st.error(str(exc))
+                        except ScheduleStoreError as exc:
+                            st.error(str(exc))
+        else:
+            st.dataframe(history_df, hide_index=True, width="stretch")
 
     st.markdown(
         """

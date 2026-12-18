@@ -28,6 +28,7 @@ from schedule_store import (
     authenticate_schedule_account,
     authenticate_schedule_user,
     build_history_entry,
+    delete_history_entries,
     expand_date_range,
     load_github_config,
     load_schedule,
@@ -239,6 +240,23 @@ class TestSecurityControls(unittest.TestCase):
         self.assertIsNotNone(admin)
         self.assertEqual(admin.actor, "boss")
         self.assertTrue(admin.is_admin)
+
+    def test_delete_history_entries_selective_and_bounds(self) -> None:
+        h0 = build_history_entry(actor="A01", action="設定代班", date_list=["2026-12-20"], detail="d0")
+        h1 = build_history_entry(actor="A02", action="設定代班", date_list=["2026-12-21"], detail="d1")
+        h2 = build_history_entry(actor="A03", action="清除代班", date_list=["2026-12-22"], detail="d2")
+        items = [h0, h1, h2]
+
+        # 刪除指定第 0 與第 2 筆，並忽略越界／負數／重複／布林值
+        remaining, removed = delete_history_entries(items, [0, 2, 2, -1, 99, True])
+        self.assertEqual(removed, 2)
+        self.assertEqual(len(remaining), 1)
+        self.assertEqual(remaining[0].actor, "A02")
+
+        # 傳入無效索引時不應刪除任何資料
+        same, removed_none = delete_history_entries(items, [-5, 10])
+        self.assertEqual(removed_none, 0)
+        self.assertEqual(len(same), 3)
 
 
 if __name__ == "__main__":
