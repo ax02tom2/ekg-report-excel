@@ -28,7 +28,7 @@ FILENAME_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-EXCEL_COLUMNS = ["執行日", "病歷號", "開單日", "入賬醫師"]
+EXCEL_COLUMNS = ["執行日", "病歷號", "開單日", "入賬醫師", "醫師姓名"]
 
 MAX_FILENAME_LENGTH = 255
 MAX_UPLOAD_FILES = 500
@@ -358,7 +358,7 @@ def parse_filenames(
 
 
 def build_excel_bytes(records: Iterable[ParsedRecord]) -> bytes:
-    """依指定樣式產生 4 欄 Excel (.xlsx) 二進位內容，保留前導零並防範公式注入。"""
+    """依指定樣式產生 5 欄 Excel (.xlsx) 二進位內容，保留前導零並防範公式注入。"""
     wb = Workbook()
     ws = wb.active
     ws.title = "EKG門診報表"
@@ -378,7 +378,7 @@ def build_excel_bytes(records: Iterable[ParsedRecord]) -> bytes:
     center_align = Alignment(horizontal="center", vertical="center")
     left_align = Alignment(horizontal="left", vertical="center")
 
-    # 標題列：執行日、病歷號、開單日、入賬醫師
+    # 標題列：執行日、病歷號、開單日、入賬醫師（編號）、醫師姓名
     ws.append(EXCEL_COLUMNS)
     ws.row_dimensions[1].height = 22
     for col_idx in range(1, len(EXCEL_COLUMNS) + 1):
@@ -393,11 +393,13 @@ def build_excel_bytes(records: Iterable[ParsedRecord]) -> bytes:
     for rec in records:
         safe_order_date = "" if rec.order_date_error else rec.order_roc_date
         safe_doctor_id = "" if rec.order_date_error else rec.doctor_id
+        safe_doctor_name = "" if rec.order_date_error else rec.doctor_name
         values = [
             sanitize_excel_cell(rec.roc_date),
             sanitize_excel_cell(rec.patient_id),
             sanitize_excel_cell(safe_order_date),
             sanitize_excel_cell(safe_doctor_id),
+            sanitize_excel_cell(safe_doctor_name),
         ]
         for col_idx, val in enumerate(values, start=1):
             cell = ws.cell(row=row_idx, column=col_idx, value=val)
@@ -413,11 +415,12 @@ def build_excel_bytes(records: Iterable[ParsedRecord]) -> bytes:
     ws.column_dimensions["B"].width = 16
     ws.column_dimensions["C"].width = 14
     ws.column_dimensions["D"].width = 14
+    ws.column_dimensions["E"].width = 14
     ws.freeze_panes = "A2"
     if row_idx > 2:
-        ws.auto_filter.ref = f"A1:D{row_idx - 1}"
+        ws.auto_filter.ref = f"A1:E{row_idx - 1}"
     else:
-        ws.auto_filter.ref = "A1:D1"
+        ws.auto_filter.ref = "A1:E1"
 
     output = BytesIO()
     wb.save(output)

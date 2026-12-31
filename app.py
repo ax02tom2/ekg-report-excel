@@ -276,7 +276,7 @@ HERO_HTML = """
         心臟內科暨小兒心臟科・EKG 報表輔助工具
     </div>
     <h1>12 導程心電圖・門診報表產生器</h1>
-    <p>批次解析 EKG PDF 執行日與病歷號，依「開單日」與「代班醫師年曆」自動帶入入賬醫師，一鍵產出 4 欄標準 Excel。</p>
+    <p>批次解析 EKG PDF 執行日與病歷號，依「開單日」與「代班醫師年曆」自動帶入入賬醫師，一鍵產出 5 欄標準 Excel。</p>
     <svg class="ekg-wave-bg" viewBox="0 0 260 80" fill="none" xmlns="http://www.w3.org/2000/svg">
         <path d="M0 44 H42 L54 44 L62 32 L70 50 L82 10 L94 68 L104 38 L114 44 H168 L178 34 L186 48 L196 18 L206 62 L214 44 H260"
               stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -661,8 +661,8 @@ if active_page == PAGE_REPORT:
                 </div>
                 <div class="step-card">
                     <div class="step-num">3</div>
-                    <p class="step-title">下載 4 欄標準 Excel</p>
-                    <p class="step-desc">一鍵下載含「執行日、病歷號、開單日、入賬醫師」的 .xlsx 報表。</p>
+                    <p class="step-title">下載 5 欄標準 Excel</p>
+                    <p class="step-desc">一鍵下載含「執行日、病歷號、開單日、入賬醫師、醫師姓名」的 .xlsx 報表。</p>
                 </div>
             </div>
             """,
@@ -903,7 +903,7 @@ if active_page == PAGE_REPORT:
         width="stretch",
     )
 
-    tab_excel, tab_detail = st.tabs(["📄 Excel 匯出預覽（4 欄）", "🔍 詳細核對檢視"])
+    tab_excel, tab_detail = st.tabs(["📄 Excel 匯出預覽（5 欄）", "🔍 詳細核對檢視"])
 
     with tab_excel:
         export_df = pd.DataFrame(
@@ -913,6 +913,7 @@ if active_page == PAGE_REPORT:
                     r.patient_id,
                     "" if r.order_date_error else r.order_roc_date,
                     "" if r.order_date_error else r.doctor_id,
+                    "" if r.order_date_error else r.doctor_name,
                 ]
                 for r in resolved_records
             ],
@@ -942,7 +943,7 @@ if active_page == PAGE_REPORT:
         """
         <div class="privacy-footer">
             <span>🔒 隱私保護：本工具僅解析檔案名稱，不會讀取或儲存 PDF 內的病患病歷內容。</span>
-            <span>Excel 欄位：執行日、病歷號、開單日、入賬醫師（全部文字格式，保留前導零並防公式注入）</span>
+            <span>Excel 欄位：執行日、病歷號、開單日、入賬醫師、醫師姓名（全部文字格式，保留前導零並防公式注入）</span>
         </div>
         """,
         unsafe_allow_html=True,

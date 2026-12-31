@@ -113,8 +113,9 @@ class TestEkgParser(unittest.TestCase):
         ws = wb.active
         self.assertEqual(ws["C2"].value or "", "")
         self.assertEqual(ws["D2"].value or "", "")
+        self.assertEqual(ws["E2"].value or "", "")
 
-    def test_excel_output_four_columns_and_leading_zeros(self) -> None:
+    def test_excel_output_five_columns_and_leading_zeros(self) -> None:
         base = parse_pdf_filename("EK_00006679_[20261214163631]_____[]_.pdf")
         rec = apply_order_date(base, "1151216")  # 週三 -> 16187
         xlsx_bytes = build_excel_bytes([rec])
@@ -122,17 +123,27 @@ class TestEkgParser(unittest.TestCase):
         ws = wb.active
 
         self.assertEqual(
-            [ws["A1"].value, ws["B1"].value, ws["C1"].value, ws["D1"].value],
+            [ws["A1"].value, ws["B1"].value, ws["C1"].value, ws["D1"].value, ws["E1"].value],
             EXCEL_COLUMNS,
         )
         self.assertEqual(ws["A2"].value, "1151214")
         self.assertEqual(ws["B2"].value, "00006679")
         self.assertEqual(ws["C2"].value, "1151216")
         self.assertEqual(ws["D2"].value, "16187")
+        self.assertEqual(ws["E2"].value, "林中行")
         self.assertEqual(ws["B2"].number_format, "@")
         self.assertEqual(ws["C2"].number_format, "@")
         self.assertEqual(ws["D2"].number_format, "@")
-        self.assertEqual(ws.auto_filter.ref, "A1:D2")
+        self.assertEqual(ws["E2"].number_format, "@")
+        self.assertEqual(ws.auto_filter.ref, "A1:E2")
+
+    def test_excel_output_uses_substitute_doctor_name(self) -> None:
+        subs = {"2026-12-16": SubstituteDoctor(doctor_id="99999", doctor_name="測試代班")}
+        base = parse_pdf_filename("EK_00006679_[20261214163631]_____[]_.pdf")
+        rec = apply_order_date(base, "1151216", substitutes=subs)
+        ws = load_workbook(BytesIO(build_excel_bytes([rec]))).active
+        self.assertEqual(ws["D2"].value, "99999")
+        self.assertEqual(ws["E2"].value, "測試代班")
 
 
 class TestScheduleStore(unittest.TestCase):
